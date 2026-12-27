@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { ThreadStatus } from "./types.ts";
+import type { ProjectRecord, ThreadStatus } from "./types.ts";
 
 export type SafePathResult = { readonly resolvedPath: string } | { readonly error: string };
 
@@ -18,6 +18,10 @@ const COORDINATOR_ONLY_TOOLS = new Set<string>([
   "project_schedule_task",
   "project_snooze_thread",
   "project_propose_setup",
+  // v0.12: cross-project read surfaces leak data from every project in the
+  // workspace, so they are restricted to the Project Coordinator (F2).
+  "project_workspace_overview",
+  "project_read_thread",
 ]);
 
 function isEnoentError(error: unknown): boolean {
@@ -163,11 +167,23 @@ export async function resolveSafeArtifactPath(
   return { resolvedPath: realCandidate };
 }
 
-const ENV_ASSIGNMENT_REGEX =
-  /\b([A-Za-z0-9_]*(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PASSWORD|SECRET|TOKEN))([ \t]*=[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s\r\n`]+)/gi;
+// Secret-like variable names. The keyword is allowed anywhere in the name
+// (not just as a suffix), so AWS_ACCESS_KEY_ID, SECRET_KEY_BASE and
+// GITHUB_TOKEN_ENV are redacted too (F4). Both variants are case-insensitive.
+const SECRET_NAME_KEYWORDS =
+  "(?:CONNECTION_STRING|REFRESH_TOKEN|CLIENT_SECRET|CLIENT_ID|PRIVATE_KEY|ACCESS_TOKEN|ACCESS_KEY|AUTH_TOKEN|SECRET_KEY|API_KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN)";
 
-const ENV_COLON_REGEX =
-  /\b([A-Z0-9_]*(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|CLIENT_SECRET|PASSWORD|SECRET|TOKEN))([ \t]*:[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s\r\n`,}]+)/g;
+const SECRET_NAME_PATTERN = `[A-Za-z0-9_]*${SECRET_NAME_KEYWORDS}[A-Za-z0-9_]*`;
+
+const ENV_ASSIGNMENT_REGEX = new RegExp(
+  `\\b(${SECRET_NAME_PATTERN})([ \\t]*=[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|[^\\s\\r\\n\`]+)`,
+  "gi",
+);
+
+const ENV_COLON_REGEX = new RegExp(
+  `\\b(${SECRET_NAME_PATTERN})([ \\t]*:[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|[^\\s\\r\\n\`,}]+)`,
+  "gi",
+);
 
 const BEARER_TOKEN_REGEX =
   /\b(Bearer)[ \t]+(?=[A-Za-z0-9._~+/-]*[0-9._+/=-]|[A-Za-z0-9._~+/-]{16,})[A-Za-z0-9._~+/-]+=*/gi;
@@ -200,6 +216,39 @@ export function redactSensitiveText(text: string): string {
 
 export function isCoordinatorOnlyTool(toolName: string): boolean {
   return COORDINATOR_ONLY_TOOLS.has(toolName);
+}
+
+const WORKER_DATA_OPEN = "<worker-data>";
+const WORKER_DATA_CLOSE = "</worker-data>";
+const WORKER_DATA_CLOSE_PATTERN = /<\s*\/\s*worker-data\s*>/gi;
+
+/**
+ * Wraps text written by a worker thread (subtitle, summary, waiting reason,
+ * shared memory) so it is injected into the Coordinator or sibling-worker
+ * context as opaque data instead of instructions.
+ *
+ * The content is wrapped in `<worker-data>` delimiters and any occurrence of
+ * the closing delimiter inside the text is neutralized, so a malicious or
+ * prompt-injected worker cannot close the data block and escape into
+ * instruction space (F1).
+ */
+export function quoteWorkerData(text: string): string {
+  if (!text) return text;
+  const neutralized = text.replace(WORKER_DATA_CLOSE_PATTERN, "<\\/worker-data>");
+  return `${WORKER_DATA_OPEN}${neutralized}${WORKER_DATA_CLOSE}`;
+}
+
+/**
+ * Returns true when `sessionID` is the coordinator session of `project`.
+ * Used by slash commands (`/btw`, `/fork`) to apply the same role gate as
+ * `isCoordinatorOnlyTool` (F3): a worker session that resolves to a project
+ * via the thread fallback is not its coordinator.
+ */
+export function isCoordinatorSession(
+  project: Pick<ProjectRecord, "coordinatorSessionID"> | undefined,
+  sessionID: string,
+): boolean {
+  return project !== undefined && project.coordinatorSessionID === sessionID;
 }
 
 interface HopRecord {

@@ -277,11 +277,26 @@ export function registerProjectTools(
         required: ["threadID"],
         additionalProperties: false,
       },
-      execute: async (rawInput) => {
+      execute: async (rawInput, context) => {
+        const denied = await rejectIfWorkerSession("project_read_thread", context.sessionID);
+        if (denied) return denied;
         const threadID = readString(rawInput, "threadID");
         if (!threadID) return { content: "threadID is required." };
         const thread = await store.getThread(threadID);
         if (!thread) return { content: `Thread ${threadID} not found.` };
+        // F2: scope reads to the caller's own project. Cross-project thread
+        // reads require the target project to allow external access (the
+        // higher-level project_read_project / project_manage_external_thread
+        // tools handle the explicit-approval path).
+        const callerProject = await store.findProjectBySession(context.sessionID);
+        if (callerProject && thread.projectID !== callerProject.id) {
+          const targetProject = await store.getProject(thread.projectID);
+          if (targetProject?.allowExternalAccess !== true) {
+            return {
+              content: `Thread ${threadID} belongs to another project. Reading it requires that project to allow external access (allowExternalAccess) or an explicit read approval.`,
+            };
+          }
+        }
         let sessionMissing = !thread.sessionID;
         let messages: Awaited<ReturnType<Plugin.Context["session"]["context"]>> = [];
         if (!sessionMissing) {
@@ -763,7 +778,9 @@ export function registerProjectTools(
         properties: {},
         additionalProperties: false,
       },
-      execute: async () => {
+      execute: async (_rawInput, context) => {
+        const denied = await rejectIfWorkerSession("project_workspace_overview", context.sessionID);
+        if (denied) return denied;
         const overview = await deps.buildWorkspaceOverview();
         return { content: JSON.stringify(overview, null, 2) };
       },

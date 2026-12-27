@@ -1,4 +1,5 @@
 import type { ProjectRecord, ThreadRecord } from "./types.ts";
+import { quoteWorkerData } from "./security.ts";
 
 export const COORDINATOR_AGENT_ID = "project-coordinator";
 export const WORKER_AGENT_ID = "project-worker";
@@ -84,7 +85,7 @@ export function buildCoordinatorContextBlock(
   if (project.memory.length > 0) {
     lines.push("", "## Shared Project Memory (MEMORY.md)");
     for (const entry of project.memory) {
-      lines.push(`- **${entry.key}**: ${entry.content}`);
+      lines.push(`- **${quoteWorkerData(entry.key)}**: ${quoteWorkerData(entry.content)}`);
     }
   }
 
@@ -107,7 +108,7 @@ export function buildCoordinatorContextBlock(
         thread.collisions && thread.collisions.length > 0
           ? ` | collisions: ${thread.collisions.length}`
           : "";
-      const subtitleTag = thread.subtitle ? ` — ${thread.subtitle}` : "";
+      const subtitleTag = thread.subtitle ? ` — ${quoteWorkerData(thread.subtitle)}` : "";
       lines.push(
         `- [${thread.status}] ${thread.title} (threadID: ${thread.id}, sessionID: ${thread.sessionID}${branchTag}${prTag}${collisionTag})${subtitleTag}`,
       );
@@ -144,7 +145,7 @@ export function buildWorkerContextBlock(project: ProjectRecord, thread: ThreadRe
   if (project.memory.length > 0) {
     lines.push("", "## Shared Project Memory (MEMORY.md)");
     for (const entry of project.memory) {
-      lines.push(`- **${entry.key}**: ${entry.content}`);
+      lines.push(`- **${quoteWorkerData(entry.key)}**: ${quoteWorkerData(entry.content)}`);
     }
   }
 

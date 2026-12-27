@@ -1,4 +1,4 @@
-import { NotifyCooldownGuard, redactSensitiveText } from "./security.ts";
+import { NotifyCooldownGuard, quoteWorkerData, redactSensitiveText } from "./security.ts";
 import { ThreadNotificationBatcher, type QueuedThreadNotification } from "./server-usage.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ThreadRuntimeState } from "./thread-runtime.ts";
@@ -117,8 +117,8 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
         threadID: freshThread.id,
         threadTitle: freshThread.title,
         status: freshThread.status,
-        headline,
-        ...(details !== undefined ? { details } : {}),
+        headline: quoteWorkerData(headline),
+        ...(details !== undefined ? { details: quoteWorkerData(details) } : {}),
         ...(freshThread.branch ? { branch: freshThread.branch } : {}),
         ...(freshThread.prUrl ? { prUrl: freshThread.prUrl } : {}),
         ...(relatedThreadID !== undefined ? { otherThreadID: relatedThreadID } : {}),
@@ -130,11 +130,11 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     const lines = [
       `↩ Thread update: "${freshThread.title}" (${freshThread.id})`,
       `Status: ${freshThread.status}`,
-      redactSensitiveText(headline),
+      quoteWorkerData(redactSensitiveText(headline)),
     ];
     if (freshThread.branch) lines.push(`Branch: ${freshThread.branch}`);
     if (freshThread.prUrl) lines.push(`PR: ${freshThread.prUrl}`);
-    if (details !== undefined) lines.push("", redactSensitiveText(details));
+    if (details !== undefined) lines.push("", quoteWorkerData(redactSensitiveText(details)));
 
     try {
       await ctx.session.synthetic({

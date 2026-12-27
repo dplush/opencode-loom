@@ -13,6 +13,7 @@ import {
 } from "./rpc-handlers-deps.ts";
 import { resolveSafeArtifactPath } from "./security.ts";
 import { isThreadStartMode } from "./suggestions.ts";
+import { clearVerifyCommandPendingConfirmation } from "./v012-verify-command.ts";
 import {
   formatModelRef,
   makeId,
@@ -106,6 +107,21 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
           allowCrossProjectMessaging !== undefined
             ? allowCrossProjectMessaging
             : project.allowCrossProjectMessaging;
+        const nextVerifyCommand =
+          verifyCommandInput === undefined
+            ? project.verifyCommand
+            : verifyCommandInput.trim() || undefined;
+        const verifyCommandChanged = nextVerifyCommand !== project.verifyCommand;
+        // F6: a verifyCommand change through the RPC/tool path is not
+        // user-confirmed yet. Keep it from auto-running until the explicit
+        // `confirmVerifyCommand` approval (or a setup recommendation applied
+        // by the user) clears the pending flag.
+        const nextVerifyCommandPendingConfirmation =
+          nextVerifyCommand !== undefined && verifyCommandChanged
+            ? true
+            : nextVerifyCommand === undefined
+              ? undefined
+              : project.verifyCommandPendingConfirmation;
         return {
           ...project,
           name: name !== undefined ? name.trim() || project.name : project.name,
@@ -127,10 +143,8 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
             allowExternalAccess !== undefined ? allowExternalAccess : project.allowExternalAccess,
           crossProjectAllowList:
             nextAllowCrossProjectMessaging === false ? undefined : project.crossProjectAllowList,
-          verifyCommand:
-            verifyCommandInput === undefined
-              ? project.verifyCommand
-              : verifyCommandInput.trim() || undefined,
+          verifyCommand: nextVerifyCommand,
+          verifyCommandPendingConfirmation: nextVerifyCommandPendingConfirmation,
           verifyTimeoutMs: parsePositiveIntOption(verifyTimeoutRaw, project.verifyTimeoutMs),
           autoFixCi: autoFixCi !== undefined ? autoFixCi : project.autoFixCi,
           autoEscalateTier:
@@ -183,6 +197,23 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       await store.deleteProject(projectID);
       await deps.emitChange(projectID, "project_deleted");
       return { deleted: true };
+    },
+    confirmVerifyCommand: async (
+      rawInput: unknown,
+      context: ProjectsRpcContext<"confirmVerifyCommand">,
+    ) => {
+      const projectID = readString(rawInput, "projectID") ?? "";
+      const updated = await store.mutateProject(projectID, (project) =>
+        clearVerifyCommandPendingConfirmation(project),
+      );
+      if (!updated) return context.error("not_found", "Project not found", { projectID });
+      await deps.syncCoordinatorContext(updated.id);
+      await deps.emitChange(updated.id, "project_updated");
+      const snapshot = await store.getSnapshot(updated.id);
+      if (!snapshot) {
+        return context.error("not_found", "Project not found", { projectID: updated.id });
+      }
+      return { snapshot: { ...snapshot } };
     },
     writeMemory: async (rawInput: unknown, context: ProjectsRpcContext<"writeMemory">) => {
       const projectID = readString(rawInput, "projectID") ?? "";

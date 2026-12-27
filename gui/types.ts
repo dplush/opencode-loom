@@ -623,6 +623,7 @@ export interface ProjectsApp {
     answer: Record<string, unknown>,
     sessionId: string,
   ) => void;
+  getSidebarVersion?: () => number;
   applyProjectSettingPatch?: (projectID: string, patch: ProjectSettingFieldPatch) => void;
 }
 

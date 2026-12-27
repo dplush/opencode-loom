@@ -1,9 +1,12 @@
 import { emptyTimelineState } from "./format";
 import { extractEventSessionId, getNumber, getProp, getString } from "./parsers-common";
+import { refreshPlanForEvents } from "./refresh-gate";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
+import { createStreamCoalescer } from "./stream-buffer";
 import type { ThreadRecord } from "./types";
 
 const RPC_PROJECTS_DEBOUNCE_SEC = 0.15;
+const STREAM_FLUSH_INTERVAL_SEC = 0.033;
 
 export interface InitEventsDeps {
   App: AppService;
@@ -12,6 +15,7 @@ export interface InitEventsDeps {
   state: GuiMutableState;
   maps: GuiMaps;
   refreshAll: () => void;
+  refreshProject: (projectID: string) => void;
   loadWorkspaceOverview: (silent?: boolean) => void;
   refreshBackgroundProject: (projectID: string) => void;
   scheduleLiveTimelineReload: (threadID: string) => void;
@@ -22,38 +26,78 @@ export interface InitEventsDeps {
   ) => boolean;
   getOpenThreadForActiveProject: () => ThreadRecord | null;
   fireTimeline: () => void;
+  fireStreaming: () => void;
+  fireLive: () => void;
   onSessionEvent?: (sessionId: string, eventType: string) => void;
 }
 
 export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh: () => void } {
-  const { App, Server, Sessions, state, maps, applyIncrementalThreadPatch, getOpenThreadForActiveProject, fireTimeline } = deps;
+  const {
+    App,
+    Server,
+    Sessions,
+    state,
+    maps,
+    applyIncrementalThreadPatch,
+    getOpenThreadForActiveProject,
+    fireStreaming,
+    fireLive,
+  } = deps;
   const rpc = {
     refreshAll: deps.refreshAll,
+    refreshProject: deps.refreshProject,
     loadWorkspaceOverview: deps.loadWorkspaceOverview,
     refreshBackgroundProject: deps.refreshBackgroundProject,
     scheduleLiveTimelineReload: deps.scheduleLiveTimelineReload,
   };
   const pendingRpcProjectIds = new Set<string>();
+  const pendingRpcReasons = new Set<string>();
   let rpcProjectsDebounceTask: TaskHandle | null = null;
 
-  function scheduleRpcRefresh(evProjectId?: string): void {
+  // Coalesces streaming deltas to one flush per frame (~30 fps) per thread.
+  const streamCoalescer = createStreamCoalescer({
+    schedule: (callback) => task.delay(STREAM_FLUSH_INTERVAL_SEC, callback),
+    onFlush: (threadID, appendedText, startedAt) => {
+      const existing = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
+      maps.timelinesByThread.set(threadID, {
+        ...existing,
+        streamingText: (existing.streamingText ?? "") + appendedText,
+        streamingStartedAt: existing.streamingStartedAt ?? startedAt,
+      });
+      fireStreaming();
+    },
+  });
+
+  function flushPendingStream(threadID: string): void {
+    if (streamCoalescer.hasPending(threadID)) streamCoalescer.flush();
+  }
+
+  function scheduleRpcRefresh(evProjectId?: string, evReason?: string): void {
     if (evProjectId) pendingRpcProjectIds.add(evProjectId);
+    if (evReason) pendingRpcReasons.add(evReason);
     if (rpcProjectsDebounceTask) rpcProjectsDebounceTask.cancel();
     rpcProjectsDebounceTask = task.delay(RPC_PROJECTS_DEBOUNCE_SEC, () => {
       rpcProjectsDebounceTask = null;
       const bgProjectIds = Array.from(pendingRpcProjectIds);
+      const reasons = Array.from(pendingRpcReasons);
       pendingRpcProjectIds.clear();
-      rpc.refreshAll();
+      pendingRpcReasons.clear();
       if (state.missionControlOverview !== null) rpc.loadWorkspaceOverview(true);
-      const routedId = Sessions.Routed()?.id;
-      const activeProjectId = routedId ? maps.snapshotsBySession.get(routedId)?.project.id : undefined;
-      for (const projectId of bgProjectIds) {
-        if (projectId !== activeProjectId) rpc.refreshBackgroundProject(projectId);
+      const knownProjectIds = new Set<string>(maps.snapshotsByProject.keys());
+      for (const project of state.projects) knownProjectIds.add(project.id);
+      const plan = refreshPlanForEvents(reasons, bgProjectIds, knownProjectIds);
+      if (plan.kind === "none") return;
+      if (plan.kind === "all") {
+        rpc.refreshAll();
+        return;
+      }
+      for (const projectId of plan.projectIds) {
+        rpc.refreshProject(projectId);
       }
     });
   }
 
-// Event wiring
+  // Event wiring
   App.VisibilityChanged.Connect((visible) => { state.windowVisible = visible; });
   Server.Connected.Connect((connected) => { if (connected) rpc.refreshAll(); });
 
@@ -64,7 +108,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
     if (applyIncrementalThreadPatch(evProjectId, evThreadId, rawThread)) {
       return;
     }
-    scheduleRpcRefresh(evProjectId);
+    scheduleRpcRefresh(evProjectId, getString(event.data, "reason"));
   });
 
   Server.OnEvent("session.text.delta", { allServers: true }).Connect((event) => {
@@ -80,14 +124,9 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       getString(part, "delta") ??
       getString(part, "text");
     if (!delta) return;
-    const existing = maps.timelinesByThread.get(openThread.id) ?? emptyTimelineState();
-    maps.timelinesByThread.set(openThread.id, {
-      ...existing,
-      streamingText: (existing.streamingText ?? "") + delta,
-      streamingStartedAt: existing.streamingStartedAt ?? getNumber(data, "startedAt") ?? getNumber(data, "timestamp") ?? Date.now(),
-    });
-    state.timelineRevision += 1;
-    fireTimeline();
+    const startedAt = getNumber(data, "startedAt") ?? getNumber(data, "timestamp") ?? undefined;
+    // Buffered per frame: only the streaming block is invalidated on flush.
+    streamCoalescer.enqueue(openThread.id, delta, startedAt);
   });
 
   Server.OnEvent("session.step.", { allServers: true }).Connect((event) => {
@@ -112,12 +151,12 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       eventType.endsWith(".completed") ||
       eventType.endsWith(".end") ||
       eventType.endsWith(".stop");
+    flushPendingStream(openThread.id);
     const existing = maps.timelinesByThread.get(openThread.id) ?? emptyTimelineState();
     const startedAt = existing.streamingStartedAt ?? getNumber(data, "startedAt") ?? getNumber(data, "timestamp") ?? Date.now();
     if (isStepEnd) {
       maps.timelinesByThread.set(openThread.id, { ...existing, activeToolLabel: undefined });
-      state.timelineRevision += 1;
-      fireTimeline();
+      fireLive();
       rpc.scheduleLiveTimelineReload(openThread.id);
       return;
     }
@@ -129,8 +168,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       activeToolLabel: toolName ?? existing.activeToolLabel,
       streamingStartedAt: startedAt,
     });
-    state.timelineRevision += 1;
-    fireTimeline();
+    fireLive();
   });
 
   Server.OnEvent("session.", { allServers: true }).Connect((event) => {
@@ -140,6 +178,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
     const openThread = getOpenThreadForActiveProject();
     if (!openThread) return;
     if (!eventSessionId || eventSessionId !== openThread.sessionID) return;
+    flushPendingStream(openThread.id);
     rpc.scheduleLiveTimelineReload(openThread.id);
   });
 
@@ -148,6 +187,9 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       rpcProjectsDebounceTask.cancel();
       rpcProjectsDebounceTask = null;
     }
+    pendingRpcProjectIds.clear();
+    pendingRpcReasons.clear();
+    streamCoalescer.clear();
   };
 
   return { cancelPendingRefresh };

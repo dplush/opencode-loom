@@ -7,10 +7,10 @@ import { registerInitSlots } from "./init-slots";
 import { registerMessageFooterSlot } from "./footer";
 import { emptyAutomationsState, emptyProjectUsageState, parseModelTiers } from "./format";
 import { formatModelRef, getString } from "./parsers-common";
-import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
 import { createDesktopNotifier } from "./desktop-notifications";
 import { normalizeNotificationSetting } from "./notifications";
 import { createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
+import { createSnapshotPatches } from "./snapshot-patches";
 import { registerProjectSettingsDialog } from "./settings";
 import { createSettingsAppAccessors, createSettingsDialogAccessors } from "./settings-state";
 import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
@@ -49,11 +49,17 @@ export default plugin.defineWindow((ctx) => {
   const sidebarSignal = ctx.CreateSignal<[]>();
   const panelSignal = ctx.CreateSignal<[]>();
   const timelineSignal = ctx.CreateSignal<[]>();
+  const streamingSignal = ctx.CreateSignal<[]>();
+  const liveSignal = ctx.CreateSignal<[]>();
   const missionControlSignal = ctx.CreateSignal<[]>();
 
-  const fireSidebar = () => { sidebarSignal.Fire(); changed.Fire(); };
+  // `changed` is reserved for local dialog/form state: sidebar/panel/streaming
+  // updates never invalidate open dialogs, header or message footers.
+  const fireSidebar = () => { sidebarSignal.Fire(); };
   const firePanel = () => { panelSignal.Fire(); };
   const fireTimeline = () => { timelineSignal.Fire(); };
+  const fireStreaming = () => { streamingSignal.Fire(); };
+  const fireLive = () => { liveSignal.Fire(); };
   const fireMissionControl = () => { missionControlSignal.Fire(); };
   const fireAllUi = () => { sidebarSignal.Fire(); panelSignal.Fire(); changed.Fire(); };
 
@@ -124,6 +130,7 @@ export default plugin.defineWindow((ctx) => {
     artifactPreviewProjectId: null,
     artifactPreviewSessionId: null,
     artifactPreviewRevision: 0,
+    localUiRevision: 0,
   };
 
   const maps: GuiMaps = {
@@ -140,7 +147,6 @@ export default plugin.defineWindow((ctx) => {
   };
 
   const diffCache = new Map<string, DiffCacheEntry>();
-  let liveElapsedTask: TaskHandle | null = null;
   let windowFocused = true;
 
   if (ctx.FocusChanged && typeof ctx.FocusChanged.Connect === "function") {
@@ -235,24 +241,6 @@ export default plugin.defineWindow((ctx) => {
     task.delay(0.02, () => replyEditor.Focus());
   };
 
-  function updateAppBadge(): void {
-    let totalWaiting = 0;
-    if (state.projects.length > 0) {
-      for (const project of state.projects) {
-        if (project.notifications === "off") continue;
-        totalWaiting += Math.max(0, project.waitingCount);
-      }
-    } else {
-      for (const snap of maps.snapshotsByProject.values()) {
-        if (snap.project.notifications === "off") continue;
-        for (const thread of snap.threads) {
-          if (thread.status === "waiting_on_you") totalWaiting += 1;
-        }
-      }
-    }
-    App.SetBadge(totalWaiting > 0 ? totalWaiting : 0);
-  }
-
   const desktopNotifier = createDesktopNotifier({
     state,
     maps,
@@ -263,232 +251,6 @@ export default plugin.defineWindow((ctx) => {
     openThreadInPanel,
     isWindowFocused: () => windowFocused,
   });
-
-  function storeSnapshot(snapshot: ProjectSnapshot): void {
-    const projectInitialized = maps.initializedProjects.has(snapshot.project.id);
-    const projectArchived = snapshot.project.archived === true;
-    for (const thread of snapshot.threads) {
-      if (!projectArchived) {
-        desktopNotifier.notifyThreadTransition(
-          snapshot.project.id,
-          snapshot.project.name,
-          snapshot.project.coordinatorSessionID,
-          maps.lastKnownThreadStatuses.get(thread.id),
-          thread,
-          projectInitialized,
-          snapshot.project.notifications,
-        );
-      }
-      maps.lastKnownThreadStatuses.set(thread.id, thread.status);
-    }
-    maps.initializedProjects.add(snapshot.project.id);
-    maps.snapshotsByProject.set(snapshot.project.id, snapshot);
-    maps.snapshotsBySession.set(snapshot.project.coordinatorSessionID, snapshot);
-    Sessions.SetOwner(snapshot.project.coordinatorSessionID, { badge: "Proyecto", hideFromList: false });
-    for (const thread of snapshot.threads) {
-      maps.snapshotsBySession.set(thread.sessionID, snapshot);
-      Sessions.SetOwner(thread.sessionID, { badge: snapshot.project.name, hideFromList: true });
-    }
-    updateAppBadge();
-  }
-
-  function findThreadById(threadID: string): ThreadRecord | null {
-    const routedId = Sessions.Routed()?.id;
-    const routedSnap = routedId ? maps.snapshotsBySession.get(routedId) : undefined;
-    if (routedSnap) {
-      const match = routedSnap.threads.find((t) => t.id === threadID);
-      if (match) return match;
-    }
-    for (const snap of maps.snapshotsByProject.values()) {
-      const match = snap.threads.find((t) => t.id === threadID);
-      if (match) return match;
-    }
-    return null;
-  }
-
-  function recomputeProjectSummaryFromSnapshot(snap: ProjectSnapshot): void {
-    const idx = state.projects.findIndex((item) => item.id === snap.project.id);
-    if (idx === -1) return;
-    const prev = state.projects[idx];
-    if (!prev) return;
-    let waitingCount = 0;
-    let workingCount = 0;
-    let reviewCount = 0;
-    let maxUpdatedAt = prev.updatedAt;
-    for (const thread of snap.threads) {
-      if (thread.status === "waiting_on_you") waitingCount += 1;
-      else if (thread.status === "working") workingCount += 1;
-      else if (thread.status === "ready_for_review") reviewCount += 1;
-      if (thread.updatedAt > maxUpdatedAt) maxUpdatedAt = thread.updatedAt;
-    }
-    const nextSummary: ProjectSummary = {
-      ...prev,
-      name: snap.project.name,
-      goal: snap.project.goal,
-      pinned: snap.project.pinned,
-      paused: snap.project.paused,
-      ...(snap.project.icon !== undefined ? { icon: snap.project.icon } : {}),
-      ...(snap.project.color !== undefined ? { color: snap.project.color } : {}),
-      waitingCount,
-      workingCount,
-      reviewCount,
-      totalThreads: snap.threads.length,
-      updatedAt: maxUpdatedAt,
-    };
-    state.projects = state.projects.map((item, i) => (i === idx ? nextSummary : item));
-  }
-
-  function applyThreadSnapshotUpdate(threadID: string, rawThread: unknown): void {
-    if (typeof rawThread !== "object" || rawThread === null) return;
-    for (const [projectId, snap] of maps.snapshotsByProject.entries()) {
-      const idx = snap.threads.findIndex((t) => t.id === threadID);
-      if (idx === -1) continue;
-      const prev = snap.threads[idx];
-      if (!prev) continue;
-      const merged = mergeThreadFromPayload(prev, rawThread);
-      desktopNotifier.notifyThreadTransition(
-        projectId,
-        snap.project.name,
-        snap.project.coordinatorSessionID,
-        maps.lastKnownThreadStatuses.get(merged.id) ?? prev.status,
-        merged,
-        maps.initializedProjects.has(projectId),
-        snap.project.notifications,
-      );
-      maps.lastKnownThreadStatuses.set(merged.id, merged.status);
-      const nextThreads = snap.threads.map((t, i) => (i === idx ? merged : t));
-      const nextSnap: ProjectSnapshot = { project: snap.project, threads: nextThreads };
-      maps.snapshotsByProject.set(projectId, nextSnap);
-      maps.snapshotsBySession.set(nextSnap.project.coordinatorSessionID, nextSnap);
-      for (const item of nextThreads) {
-        if (item.sessionID) maps.snapshotsBySession.set(item.sessionID, nextSnap);
-      }
-      recomputeProjectSummaryFromSnapshot(nextSnap);
-      updateAppBadge();
-      if (
-        prev.status !== merged.status ||
-        prev.subtitle !== merged.subtitle ||
-        prev.waitingReason !== merged.waitingReason ||
-        prev.prNumber !== merged.prNumber
-      ) {
-        fireSidebar();
-        firePanel();
-      }
-      return;
-    }
-  }
-
-  function applyIncrementalThreadPatch(
-    evProjectId: string | undefined,
-    evThreadId: string | undefined,
-    rawThread: unknown,
-  ): boolean {
-    if (typeof rawThread !== "object" || rawThread === null) return false;
-    const threadId = evThreadId ?? getString(rawThread, "id");
-    if (!threadId) return false;
-
-    const targetProjectId = evProjectId ?? getString(rawThread, "projectID");
-    let matchedProjectId: string | undefined;
-    let matchedSnap: ProjectSnapshot | undefined;
-    let matchedIdx = -1;
-
-    if (targetProjectId) {
-      const candidate = maps.snapshotsByProject.get(targetProjectId);
-      if (candidate) {
-        matchedProjectId = targetProjectId;
-        matchedSnap = candidate;
-        matchedIdx = candidate.threads.findIndex((t) => t.id === threadId);
-      }
-    }
-    if (!matchedSnap) {
-      for (const [projectId, snap] of maps.snapshotsByProject.entries()) {
-        const idx = snap.threads.findIndex((t) => t.id === threadId);
-        if (idx !== -1) {
-          matchedProjectId = projectId;
-          matchedSnap = snap;
-          matchedIdx = idx;
-          break;
-        }
-      }
-    }
-    if (!matchedSnap || !matchedProjectId) return false;
-
-    let nextThreads: ThreadRecord[];
-    let patchedThread: ThreadRecord;
-    let prevStatus: ThreadStatus | undefined;
-
-    if (matchedIdx !== -1) {
-      const prev = matchedSnap.threads[matchedIdx];
-      if (!prev) return false;
-      prevStatus = maps.lastKnownThreadStatuses.get(prev.id) ?? prev.status;
-      patchedThread = mergeThreadFromPayload(prev, rawThread);
-      nextThreads = matchedSnap.threads.map((t, i) => (i === matchedIdx ? patchedThread : t));
-    } else {
-      const parsed = parseThreadRecord(rawThread, matchedProjectId);
-      if (!parsed) return false;
-      prevStatus = maps.lastKnownThreadStatuses.get(parsed.id);
-      patchedThread = parsed;
-      nextThreads = [...matchedSnap.threads, parsed];
-      if (parsed.sessionID) {
-        Sessions.SetOwner(parsed.sessionID, { badge: matchedSnap.project.name, hideFromList: true });
-      }
-    }
-
-    desktopNotifier.notifyThreadTransition(
-      matchedProjectId,
-      matchedSnap.project.name,
-      matchedSnap.project.coordinatorSessionID,
-      prevStatus,
-      patchedThread,
-      maps.initializedProjects.has(matchedProjectId),
-      matchedSnap.project.notifications,
-    );
-    maps.lastKnownThreadStatuses.set(patchedThread.id, patchedThread.status);
-
-    const nextSnap: ProjectSnapshot = { project: matchedSnap.project, threads: nextThreads };
-    maps.snapshotsByProject.set(matchedProjectId, nextSnap);
-    maps.snapshotsBySession.set(nextSnap.project.coordinatorSessionID, nextSnap);
-    for (const item of nextThreads) {
-      if (item.sessionID) maps.snapshotsBySession.set(item.sessionID, nextSnap);
-    }
-    recomputeProjectSummaryFromSnapshot(nextSnap);
-    updateAppBadge();
-    ensureLiveElapsedTicker();
-    firePanel();
-    fireSidebar();
-    return true;
-  }
-
-  function getOpenThreadForActiveProject(): ThreadRecord | null {
-    const routedId = Sessions.Routed()?.id;
-    const routedSnap = routedId ? maps.snapshotsBySession.get(routedId) : undefined;
-    if (routedSnap) {
-      const remembered = maps.selectedThreadByProject.get(routedSnap.project.id);
-      return remembered ? (routedSnap.threads.find((t) => t.id === remembered) ?? null) : null;
-    }
-    return state.selectedThreadId ? findThreadById(state.selectedThreadId) : null;
-  }
-
-  function ensureLiveElapsedTicker(): void {
-    const activeThread = getOpenThreadForActiveProject();
-    if (!activeThread || activeThread.status !== "working") {
-      if (liveElapsedTask) {
-        liveElapsedTask.cancel();
-        liveElapsedTask = null;
-      }
-      return;
-    }
-    if (liveElapsedTask) return;
-    liveElapsedTask = task.delay(1, () => {
-      liveElapsedTask = null;
-      const current = getOpenThreadForActiveProject();
-      if (!current || current.status !== "working") return;
-      state.liveElapsedTick += 1;
-      fireTimeline();
-      ensureLiveElapsedTicker();
-    });
-  }
-
   function getOrCreateThreadDiff(sessionId: string): DiffDocument | null {
     if (!sessionId) return null;
     const existing = diffCache.get(sessionId);
@@ -496,7 +258,7 @@ export default plugin.defineWindow((ctx) => {
     const doc = Diff.Open({ sessionId, source: "git" });
     const conn = doc.Changed.Connect(() => {
       state.diffRevision += 1;
-      fireTimeline();
+      firePanel();
     });
     diffCache.set(sessionId, { sessionId, doc, conn });
     return doc;
@@ -544,6 +306,26 @@ export default plugin.defineWindow((ctx) => {
     Dialog.Open("project-settings");
   }
 
+  const patches = createSnapshotPatches({
+    state,
+    maps,
+    App,
+    Sessions,
+    fireSidebar,
+    firePanel,
+    fireLive,
+    notifyThreadTransition: desktopNotifier.notifyThreadTransition,
+  });
+  const {
+    storeSnapshot,
+    recomputeProjectSummaryFromSnapshot,
+    applyThreadSnapshotUpdate,
+    applyIncrementalThreadPatch,
+    getOpenThreadForActiveProject,
+    ensureLiveElapsedTicker,
+    updateAppBadge,
+  } = patches;
+
   const rpc = createRpcBridge({
     services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System },
     editors: {
@@ -585,6 +367,8 @@ export default plugin.defineWindow((ctx) => {
       ensureLiveElapsedTicker,
       releaseThreadDiff,
       openProjectSettings,
+      isThreadOpen: (threadID) => getOpenThreadForActiveProject()?.id === threadID,
+      recomputeProjectSummary: recomputeProjectSummaryFromSnapshot,
     },
   });
 
@@ -721,6 +505,7 @@ export default plugin.defineWindow((ctx) => {
   };
 
   const app: ProjectsApp = {
+    getSidebarVersion: () => sidebarSignal.Version(),
     services: {
       Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, App, Notifications, Diff, Workspace, System,
     },
@@ -782,7 +567,10 @@ export default plugin.defineWindow((ctx) => {
     isAddingMemory: () => state.addingMemory,
     getMemoryBusyKey: () => state.memoryBusyKey,
     getProjectUsageState: (projectID) => maps.usageByProject.get(projectID) ?? emptyProjectUsageState(),
-    notifyChanged: () => fireAllUi(),
+    notifyChanged: () => {
+      state.localUiRevision = (state.localUiRevision ?? 0) + 1;
+      fireAllUi();
+    },
     storeSnapshot,
     refreshAll: rpc.refreshAll,
     openProject,
@@ -853,12 +641,15 @@ export default plugin.defineWindow((ctx) => {
     state,
     maps,
     refreshAll: rpc.refreshAll,
+    refreshProject: rpc.refreshProject,
     loadWorkspaceOverview: rpc.loadWorkspaceOverview,
     refreshBackgroundProject: rpc.refreshBackgroundProject,
     scheduleLiveTimelineReload: rpc.scheduleLiveTimelineReload,
     applyIncrementalThreadPatch,
     getOpenThreadForActiveProject,
     fireTimeline,
+    fireStreaming,
+    fireLive,
     onSessionEvent: (sessionId, eventType) => {
       if (eventType === "session.idle" || eventType === "session.execution.succeeded") {
         desktopNotifier.notifyCoordinatorPublished(sessionId);
@@ -867,7 +658,7 @@ export default plugin.defineWindow((ctx) => {
   });
 
   Models.Changed.Connect(() => { state.modelsCatalogVersion += 1; fireAllUi(); });
-  Diff.Changed.Connect(() => { state.diffRevision += 1; fireTimeline(); });
+  Diff.Changed.Connect(() => { state.diffRevision += 1; firePanel(); });
   Sessions.RoutedChanged.Connect((session) => {
     const snap = session?.id ? maps.snapshotsBySession.get(session.id) : undefined;
     state.selectedThreadId = snap ? (maps.selectedThreadByProject.get(snap.project.id) ?? null) : null;
@@ -879,7 +670,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.Disposing.Connect(() => {
     initEvents.cancelPendingRefresh();
     rpc.cancelPendingTimeline();
-    if (liveElapsedTask) { liveElapsedTask.cancel(); liveElapsedTask = null; }
+    patches.disposeTicker();
     for (const entry of diffCache.values()) { entry.conn.Disconnect(); entry.doc.Close(); }
     diffCache.clear();
   });
@@ -935,6 +726,8 @@ export default plugin.defineWindow((ctx) => {
     sidebarSignal,
     panelSignal,
     timelineSignal,
+    streamingSignal,
+    liveSignal,
     missionControlSignal,
     Sessions,
     Server,

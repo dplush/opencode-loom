@@ -315,9 +315,11 @@ export function registerSidebarSlot(
         )
         .join(",");
 
+      // Reactive read only: thread/dialog `changed` no longer invalidates the sidebar.
+      void app.getSidebarVersion?.();
       return view.Memo(
         "sidebar-projects",
-        `${app.changed.Version()}:${projectsDigest}:${totalWaiting}:${activeProjectId ?? ""}`,
+        `${projectsDigest}:${totalWaiting}:${activeProjectId ?? ""}`,
         () =>
           ui.col({ w: "full", px: 8, py: 6, gap: 2 }, [
             ui.row({ w: "full", align: "center", justify: "between", px: 4, pb: 2 }, [
@@ -450,7 +452,7 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
     at: "session.header",
     order: 10,
     render: (view, props) => {
-      const version = app.changed.Version();
+      void app.getSidebarVersion?.();
       if (!props.sessionId) return null;
       const snap = app.snapshotsBySession.get(props.sessionId);
       if (!snap) return null;
@@ -460,7 +462,7 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
 
       return view.Memo(
         "project-header",
-        `${props.sessionId}:${props.compact ? 1 : 0}:${version}:${folderIcon}:${folderColor}`,
+        `${props.sessionId}:${props.compact ? 1 : 0}:${folderIcon}:${folderColor}:${snap.project.name}:${snap.project.paused ? 1 : 0}`,
         () =>
           ui.row({ align: "center", gap: 4, shrink: false }, [
             ui.row(

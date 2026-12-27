@@ -1,5 +1,6 @@
 import ui from "@opencode/ui";
 import { LABEL_FIELD, TEXT_FAINT } from "./constants";
+import { formatInstructionsCounter, isInstructionsOverLimit, instructionsLimitError } from "./input-limits";
 import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
@@ -204,6 +205,8 @@ export function registerProjectDialogsAndMenus(
         `${changed.Version()}:${state.selectedTemplateId}:${state.newProjectIcon}:${state.newProjectColor}:${state.creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
         () => {
           const activeTemplate = PROJECT_TEMPLATES.find((t) => t.id === state.selectedTemplateId);
+          const instructionsText = instructionsEditor.Text();
+          const instructionsOverLimit = isInstructionsOverLimit(instructionsText);
           return ui.col({ w: "full" }, [
             ui.dialogHeader({
               title: "Nuevo proyecto",
@@ -293,6 +296,16 @@ export function registerProjectDialogsAndMenus(
                   minH: 72,
                   maxH: 140,
                 }),
+                ui.text(
+                  instructionsOverLimit
+                    ? `${formatInstructionsCounter(instructionsText)} · supera el máximo`
+                    : formatInstructionsCounter(instructionsText),
+                  {
+                    size: 11,
+                    color: instructionsOverLimit ? "status-danger" : "text-weaker",
+                    tabular: true,
+                  },
+                ),
               ]),
             ]),
             ui.divider(),
@@ -305,12 +318,17 @@ export function registerProjectDialogsAndMenus(
               ui.button({
                 text: state.creatingProject ? "Creando..." : "Crear proyecto",
                 variant: "primary",
-                disabled: state.creatingProject || !nameEditor.Text().trim(),
+                disabled: state.creatingProject || !nameEditor.Text().trim() || instructionsOverLimit,
                 loading: state.creatingProject,
                 onPress: view.Handler(() => {
                   const name = nameEditor.Text().trim();
                   if (!name) {
                     Toast.Show({ title: "Escribe un nombre para el proyecto" });
+                    return;
+                  }
+                  const instructionsError = instructionsLimitError(instructionsEditor.Text());
+                  if (instructionsError) {
+                    Toast.Show({ title: instructionsError, variant: "error" });
                     return;
                   }
                   const chosenTemplate = PROJECT_TEMPLATES.find(
@@ -334,20 +352,11 @@ export function registerProjectDialogsAndMenus(
                         ...(icon ? { icon } : {}),
                         ...(color ? { color } : {}),
                       };
-                      let res = await Server.RpcAsync<unknown>(
+                      const res = await Server.RpcAsync<unknown>(
                         "projects",
                         "createProject",
                         createPayload,
                       );
-                      if (!res.ok && res.status === 400 && (icon || color)) {
-                        res = await Server.RpcAsync<unknown>("projects", "createProject", {
-                          name,
-                          ...(goal ? { goal } : {}),
-                          ...(directory ? { directory } : {}),
-                          ...(instructions ? { instructions } : {}),
-                          pinned: true,
-                        });
-                      }
                       const rawSnap = getProp(unwrapRpc(res.json), "snapshot");
                       if (res.ok && isProjectSnapshot(rawSnap)) {
                         let finalSnap = rawSnap;

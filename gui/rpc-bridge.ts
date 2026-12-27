@@ -7,6 +7,12 @@ import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./pa
 import { createSettingsActions } from "./rpc-actions-settings";
 import { createSuggestionActions } from "./rpc-actions-suggestions";
 import { createThreadActions } from "./rpc-actions-threads";
+import {
+  formatRpcActionError,
+  formatRpcBlockedMessage,
+  isRpcPermissionRevoked,
+  isTransientReloadFailure,
+} from "./rpc-failure";
 import type { ProjectTemplateId } from "./templates";
 import type {
   ArtifactPreviewState,
@@ -193,23 +199,7 @@ export interface RpcBridgeActionContext {
   applyThreadFromJson: (threadID: string, json: unknown) => unknown;
   loadThreadTimeline: (threadID: string, silent?: boolean) => void;
   refreshAll: (explicitSessionId?: string, retryAttempt?: number) => void;
-}
-
-export function isRpcPermissionRevoked(res: RpcErrorLike): boolean {
-  if (res.status === 403) return true;
-  const msg = `${res.error ?? ""} ${res.text ?? ""}`.toLowerCase();
-  return (
-    msg.includes("prohibid") ||
-    msg.includes("forbidden") ||
-    msg.includes("capability") ||
-    msg.includes("server-rpc") ||
-    msg.includes("not allowed")
-  );
-}
-
-export function isTransientReloadFailure(res: RpcErrorLike): boolean {
-  if (isRpcPermissionRevoked(res)) return false;
-  return res.status === 0 || res.status === 404 || res.status === 502 || res.status === 503;
+  reportRpcFailure: (res: RpcErrorLike, fallbackMessage: string) => void;
 }
 
 export function renderConnectionBanner(
@@ -281,6 +271,16 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   const toastError = (title: string) => Toast.Show({ title, variant: "error" });
   const toastOk = (title: string) => Toast.Show({ title, variant: "success" });
 
+  function reportRpcFailure(res: RpcErrorLike, fallbackMessage: string): void {
+    if (isRpcPermissionRevoked(res)) {
+      state.rpcBlocked = true;
+      state.lastError = formatRpcBlockedMessage(res);
+      signals.all();
+      return;
+    }
+    toastError(formatRpcActionError(res, fallbackMessage));
+  }
+
   function storeSnapshotFromJson(json: unknown): ProjectSnapshot | null {
     const rawSnap = getProp(unwrapRpc(json), "snapshot");
     if (!isProjectSnapshot(rawSnap)) return null;
@@ -319,11 +319,16 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         });
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
         if (!res.ok) {
+          if (isRpcPermissionRevoked(res)) {
+            state.rpcBlocked = true;
+            state.lastError = formatRpcBlockedMessage(res);
+            signals.all();
+          }
           maps.timelinesByThread.set(threadID, {
             ...current,
             loading: false,
             loaded: true,
-            error: res.error ?? `Error ${res.status}`,
+            error: res.error ?? res.text ?? `Error ${res.status}`,
             sessionMissing: res.status === 404 ? true : current.sessionMissing,
             updatedAt: Date.now(),
           });
@@ -414,7 +419,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     const handleFailure = (label: string, res: RpcErrorLike): boolean => {
       if (isRpcPermissionRevoked(res)) {
         state.rpcBlocked = true;
-        state.lastError = `RPC bloqueado (${res.status}): ${res.error ?? res.text}`;
+        state.lastError = formatRpcBlockedMessage(res);
         return true;
       }
       if (isTransientReloadFailure(res) && retryAttempt < 2) {
@@ -593,6 +598,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     applyThreadFromJson,
     loadThreadTimeline,
     refreshAll,
+    reportRpcFailure,
   };
   const threadActions = createThreadActions(actionContext);
   const settingsActions = createSettingsActions(actionContext);

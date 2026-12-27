@@ -8,7 +8,8 @@ import { registerMessageFooterSlot } from "./footer";
 import { emptyAutomationsState, emptyProjectUsageState, parseModelTiers } from "./format";
 import { formatModelRef, getString } from "./parsers-common";
 import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
-import { normalizeNotificationSetting, shouldNotifyThreadTransition } from "./notifications";
+import { createDesktopNotifier } from "./desktop-notifications";
+import { normalizeNotificationSetting } from "./notifications";
 import { createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
 import { registerProjectSettingsDialog } from "./settings";
 import { createSettingsAppAccessors, createSettingsDialogAccessors } from "./settings-state";
@@ -139,8 +140,14 @@ export default plugin.defineWindow((ctx) => {
   };
 
   const diffCache = new Map<string, DiffCacheEntry>();
-  const lastCoordinatorNotifyAtBySession = new Map<string, number>();
   let liveElapsedTask: TaskHandle | null = null;
+  let windowFocused = true;
+
+  if (ctx.FocusChanged && typeof ctx.FocusChanged.Connect === "function") {
+    ctx.FocusChanged.Connect((focused: boolean) => {
+      windowFocused = focused;
+    });
+  }
 
   const openGroups: Record<string, boolean> = {
     waiting_on_you: true,
@@ -246,65 +253,24 @@ export default plugin.defineWindow((ctx) => {
     App.SetBadge(totalWaiting > 0 ? totalWaiting : 0);
   }
 
-  function maybeNotifyCoordinatorPublished(sessionId: string): void {
-    const snap = maps.snapshotsBySession.get(sessionId);
-    if (!snap || snap.project.coordinatorSessionID !== sessionId) return;
-    if (snap.project.archived === true) return;
-    const level = normalizeNotificationSetting(snap.project.notifications);
-    if (level === "off" || state.windowVisible) return;
-    const now = Date.now();
-    const last = lastCoordinatorNotifyAtBySession.get(sessionId) ?? 0;
-    if (now - last < 30000) return;
-    lastCoordinatorNotifyAtBySession.set(sessionId, now);
-    Notifications.Notify({
-      id: `coordinator-${sessionId}-${now}`,
-      title: `${snap.project.name}: Coordinador`,
-      body: "El Coordinador ha publicado una actualización.",
-      sessionId,
-      variant: "default",
-      sound: true,
-      onClick: () => {
-        Tabs.Open({ sessionId, focus: true });
-        Layout.OpenPanel("overview");
-      },
-    });
-  }
-
-  function maybeNotifyThreadTransition(
-    projectName: string,
-    coordinatorSessionID: string,
-    prevStatus: ThreadStatus | undefined,
-    thread: ThreadRecord,
-    projectInitialized: boolean,
-    notificationSetting: ProjectNotificationSetting | undefined,
-  ): void {
-    if (!projectInitialized) return;
-    const becameWaiting = thread.status === "waiting_on_you" && prevStatus !== "waiting_on_you";
-    const finishedAfterWorking =
-      prevStatus === "working" &&
-      (thread.status === "ready_for_review" || thread.status === "idle" || thread.status === "resolved");
-    if (!shouldNotifyThreadTransition(notificationSetting, becameWaiting, finishedAfterWorking)) return;
-    if (state.windowVisible) return;
-
-    Notifications.Notify({
-      id: `thread-${thread.id}-${thread.status}-${thread.updatedAt}`,
-      title: becameWaiting ? `${projectName}: ${thread.title}` : `${thread.title} completado`,
-      body: becameWaiting
-        ? thread.waitingReason ?? thread.subtitle ?? "Esperando tu respuesta"
-        : thread.subtitle || "El hilo ha terminado su tarea.",
-      sessionId: coordinatorSessionID,
-      variant: "default",
-      sound: true,
-      onClick: () => openThreadInPanel(thread),
-    });
-  }
+  const desktopNotifier = createDesktopNotifier({
+    state,
+    maps,
+    Sessions,
+    Tabs,
+    Layout,
+    Notifications,
+    openThreadInPanel,
+    isWindowFocused: () => windowFocused,
+  });
 
   function storeSnapshot(snapshot: ProjectSnapshot): void {
     const projectInitialized = maps.initializedProjects.has(snapshot.project.id);
     const projectArchived = snapshot.project.archived === true;
     for (const thread of snapshot.threads) {
       if (!projectArchived) {
-        maybeNotifyThreadTransition(
+        desktopNotifier.notifyThreadTransition(
+          snapshot.project.id,
           snapshot.project.name,
           snapshot.project.coordinatorSessionID,
           maps.lastKnownThreadStatuses.get(thread.id),
@@ -380,7 +346,8 @@ export default plugin.defineWindow((ctx) => {
       const prev = snap.threads[idx];
       if (!prev) continue;
       const merged = mergeThreadFromPayload(prev, rawThread);
-      maybeNotifyThreadTransition(
+      desktopNotifier.notifyThreadTransition(
+        projectId,
         snap.project.name,
         snap.project.coordinatorSessionID,
         maps.lastKnownThreadStatuses.get(merged.id) ?? prev.status,
@@ -467,7 +434,8 @@ export default plugin.defineWindow((ctx) => {
       }
     }
 
-    maybeNotifyThreadTransition(
+    desktopNotifier.notifyThreadTransition(
+      matchedProjectId,
       matchedSnap.project.name,
       matchedSnap.project.coordinatorSessionID,
       prevStatus,
@@ -729,6 +697,10 @@ export default plugin.defineWindow((ctx) => {
 
   const threadViewCallbacks: ThreadViewActions = {
     onRefreshPrStatus: rpc.handleRefreshPrStatus,
+    onRetryTimeline: (threadId) => rpc.loadThreadTimeline(threadId, false),
+    onStopThread: (threadId, sessionId) => rpc.handleStopThread(threadId, sessionId),
+    onResolveThread: (threadId, sessionId) => rpc.handleResolveThread(threadId, sessionId),
+    onReopenThread: (threadId, sessionId) => rpc.handleReopenThread(threadId, sessionId),
     onSnoozeForMinutes: (threadId, minutes) => rpc.handleSnoozeThread(threadId, minutes, Sessions.Routed()?.id),
     onUnsnoozeById: (threadId) => rpc.handleUnsnoozeThread(threadId, Sessions.Routed()?.id),
     onPreviewArtifact: rpc.openArtifactPreview,
@@ -848,6 +820,7 @@ export default plugin.defineWindow((ctx) => {
     handleDeleteResolved: rpc.handleDeleteResolved,
     submitThreadReply: rpc.submitThreadReply,
     handleSaveProjectSettings: rpc.handleSaveProjectSettings,
+    applyProjectSettingPatch: rpc.applyProjectSettingPatch,
     handleWriteMemory: rpc.handleWriteMemory,
     handleDeleteMemory: rpc.handleDeleteMemory,
     getSuggestionBusyKey: () => state.suggestionBusyKey,
@@ -888,7 +861,7 @@ export default plugin.defineWindow((ctx) => {
     fireTimeline,
     onSessionEvent: (sessionId, eventType) => {
       if (eventType === "session.idle" || eventType === "session.execution.succeeded") {
-        maybeNotifyCoordinatorPublished(sessionId);
+        desktopNotifier.notifyCoordinatorPublished(sessionId);
       }
     },
   });

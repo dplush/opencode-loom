@@ -6,6 +6,8 @@ import {
   resolveTargetPath,
 } from "./format";
 import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
+import { repliedFalseErrorMessage } from "./rpc-failure";
+import { threadActionBusyKey, type ThreadQuickAction } from "./thread-action-state";
 import type { ArtifactRecord, ContextItem, ThreadRecord } from "./types";
 
 export function createThreadActions(ctx: RpcBridgeActionContext) {
@@ -30,10 +32,79 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     applyThreadFromJson,
     loadThreadTimeline,
     refreshAll,
+    reportRpcFailure,
   } = ctx;
   void Toast;
   void Workspace;
   const pendingFormBusy = new Set<string>();
+
+  function runThreadQuickAction(
+    threadID: string,
+    action: ThreadQuickAction,
+    sessionId: string | undefined,
+    run: () => Promise<boolean>,
+  ): void {
+    const key = threadActionBusyKey(threadID, action);
+    if (maps.pendingPermissionBusy.has(key)) return;
+    maps.pendingPermissionBusy.add(key);
+    signals.panel();
+    signals.timeline();
+    task.spawn(async () => {
+      try {
+        if (await run()) refreshAll(sessionId ?? Sessions.Routed()?.id);
+      } finally {
+        maps.pendingPermissionBusy.delete(key);
+        signals.panel();
+        signals.timeline();
+      }
+    });
+  }
+
+  function handleStopThread(threadID: string, sessionId?: string): void {
+    runThreadQuickAction(threadID, "stop", sessionId, async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "stopThread", { threadID });
+      if (!res.ok) {
+        reportRpcFailure(res, "No se pudo parar el hilo");
+        return false;
+      }
+      toastOk("Hilo detenido");
+      return true;
+    });
+  }
+
+  function handleResolveThread(threadID: string, sessionId?: string): void {
+    runThreadQuickAction(threadID, "resolve", sessionId, async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
+        threadID,
+        status: "resolved",
+        subtitle: "Resuelto",
+      });
+      if (!res.ok) {
+        reportRpcFailure(res, "No se pudo marcar el hilo como resuelto");
+        return false;
+      }
+      applyThreadFromJson(threadID, res.json);
+      toastOk("Hilo marcado como resuelto");
+      return true;
+    });
+  }
+
+  function handleReopenThread(threadID: string, sessionId?: string): void {
+    runThreadQuickAction(threadID, "reopen", sessionId, async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
+        threadID,
+        status: "idle",
+        subtitle: "Reabierto",
+      });
+      if (!res.ok) {
+        reportRpcFailure(res, "No se pudo reabrir el hilo");
+        return false;
+      }
+      applyThreadFromJson(threadID, res.json);
+      toastOk("Hilo reabierto");
+      return true;
+    });
+  }
 
   function handleCreateManualThread(): void {
     if (state.spawningThread || !state.newThreadProjectId) return;
@@ -68,7 +139,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           });
         }
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo lanzar el hilo");
+          reportRpcFailure(res, "No se pudo lanzar el hilo");
           return;
         }
         const createdThreadId = getString(getProp(unwrapRpc(res.json), "thread"), "id");
@@ -101,7 +172,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "addContextItem", { projectID, kind, target, label });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo añadir el elemento de contexto");
+          reportRpcFailure(res, "No se pudo añadir el elemento de contexto");
           return;
         }
         storeSnapshotFromJson(res.json);
@@ -117,13 +188,25 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
 
   function handleRemoveContextItem(projectID: string, itemId: string, sessionId: string): void {
     if (state.removingContextId === itemId) return;
-    state.removingContextId = itemId;
-    signals.panel();
     task.spawn(async () => {
+      const snap = maps.snapshotsByProject.get(projectID);
+      const item = snap?.project.contextItems.find((entry) => entry.id === itemId);
+      const label = item?.label ?? "este elemento";
+      const confirmed = await Dialog.ConfirmAsync({
+        title: "Quitar del contexto",
+        body: `Se quitará "${label}" del contexto del proyecto y los hilos dejarán de recibirlo.`,
+        confirmLabel: "Quitar",
+        cancelLabel: "Cancelar",
+        destructive: true,
+      });
+      if (!confirmed) return;
+      if (state.removingContextId === itemId) return;
+      state.removingContextId = itemId;
+      signals.panel();
       try {
         const res = await Server.RpcAsync<unknown>("projects", "removeContextItem", { projectID, itemID: itemId });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo quitar el elemento de contexto");
+          reportRpcFailure(res, "No se pudo quitar el elemento de contexto");
           return;
         }
         storeSnapshotFromJson(res.json);
@@ -193,7 +276,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           subtitle: canDeleteIndividually ? "Eliminado" : "Resuelto",
         });
         if (!resolveRes.ok) {
-          toastError(resolveRes.error ?? "No se pudo actualizar el estado del hilo");
+          reportRpcFailure(resolveRes, "No se pudo actualizar el estado del hilo");
           return;
         }
         if (maps.selectedThreadByProject.get(thread.projectID) === thread.id) {
@@ -212,7 +295,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           removeSessions: true,
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo borrar el hilo");
+          reportRpcFailure(res, "No se pudo borrar el hilo");
           return;
         }
         maps.timelinesByThread.delete(thread.id);
@@ -236,7 +319,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "setThreadModel", { threadID: thread.id, model });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo cambiar el modelo del hilo");
+          reportRpcFailure(res, "No se pudo cambiar el modelo del hilo");
           return;
         }
         const cached = maps.timelinesByThread.get(thread.id);
@@ -360,7 +443,14 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "replyPermission", { threadID, requestID, decision });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo responder al permiso");
+          reportRpcFailure(res, "No se pudo responder al permiso");
+          return;
+        }
+        const repliedFailure = repliedFalseErrorMessage(unwrapRpc(res.json));
+        if (repliedFailure) {
+          toastError(repliedFailure);
+          refreshAll(sessionId);
+          if (state.selectedThreadId === threadID) loadThreadTimeline(threadID, true);
           return;
         }
         const cached = maps.timelinesByThread.get(threadID);
@@ -400,7 +490,14 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           answer,
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo enviar la respuesta al formulario");
+          reportRpcFailure(res, "No se pudo enviar la respuesta al formulario");
+          return;
+        }
+        const repliedFailure = repliedFalseErrorMessage(unwrapRpc(res.json));
+        if (repliedFailure) {
+          toastError(repliedFailure);
+          refreshAll(sessionId);
+          if (state.selectedThreadId === threadID) loadThreadTimeline(threadID, true);
           return;
         }
         const cached = maps.timelinesByThread.get(threadID);
@@ -424,9 +521,26 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
 
   function handleCleanupIdle(projectID: string, sessionId?: string): void {
     if (state.cleaningMode !== null) return;
-    state.cleaningMode = "idle";
-    signals.panel();
     task.spawn(async () => {
+      const snap = maps.snapshotsByProject.get(projectID);
+      const idleCount = snap ? snap.threads.filter((thread) => thread.status === "idle").length : 0;
+      if (idleCount === 0) {
+        toastOk("No hay hilos inactivos que limpiar");
+        return;
+      }
+      const confirmed = await Dialog.ConfirmAsync({
+        title: "Limpiar inactivos",
+        body:
+          idleCount === 1
+            ? "Se archivará 1 hilo inactivo (pasará a Resueltos). Podrás reabrirlo cuando quieras."
+            : `Se archivarán ${idleCount} hilos inactivos (pasarán a Resueltos). Podrás reabrirlos cuando quieras.`,
+        confirmLabel: "Limpiar inactivos",
+        cancelLabel: "Cancelar",
+      });
+      if (!confirmed) return;
+      if (state.cleaningMode !== null) return;
+      state.cleaningMode = "idle";
+      signals.panel();
       try {
         const res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
           projectID,
@@ -434,7 +548,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           mode: "resolve",
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudieron archivar los hilos inactivos");
+          reportRpcFailure(res, "No se pudieron archivar los hilos inactivos");
           return;
         }
         const affected = getNumber(unwrapRpc(res.json), "affected");
@@ -475,7 +589,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           removeSessions: true,
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudieron borrar los hilos resueltos");
+          reportRpcFailure(res, "No se pudieron borrar los hilos resueltos");
           return;
         }
         const affected = getNumber(unwrapRpc(res.json), "affected");
@@ -502,7 +616,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "sendToThread", { threadID: thread.id, message });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo enviar el mensaje al hilo");
+          reportRpcFailure(res, "No se pudo enviar el mensaje al hilo");
           return;
         }
         editors.replyEditor.SetText("");
@@ -526,7 +640,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "refreshPrStatus", { projectID, threadID });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo actualizar el estado del PR");
+        reportRpcFailure(res, "No se pudo actualizar el estado del PR");
         return;
       }
       const payload = unwrapRpc(res.json);
@@ -605,7 +719,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "exportProjectHandoff", { projectID });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo exportar HANDOFF.md");
+        reportRpcFailure(res, "No se pudo exportar HANDOFF.md");
         return;
       }
       const payload = unwrapRpc(res.json);
@@ -635,11 +749,11 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
   }
 
   function handleSnoozeThread(threadID: string, durationMinutes: number, sessionId?: string): void {
-    task.spawn(async () => {
+    runThreadQuickAction(threadID, "snooze", sessionId, async () => {
       const res = await Server.RpcAsync<unknown>("projects", "snoozeThread", { threadID, durationMinutes });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo posponer el hilo");
-        return;
+        reportRpcFailure(res, "No se pudo posponer el hilo");
+        return false;
       }
       applyThreadFromJson(threadID, res.json);
       toastOk(
@@ -647,20 +761,20 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           ? `Hilo pospuesto ${Math.round(durationMinutes / 60)}h`
           : `Hilo pospuesto ${durationMinutes} min`,
       );
-      refreshAll(sessionId ?? Sessions.Routed()?.id);
+      return true;
     });
   }
 
   function handleUnsnoozeThread(threadID: string, sessionId?: string): void {
-    task.spawn(async () => {
+    runThreadQuickAction(threadID, "unsnooze", sessionId, async () => {
       const res = await Server.RpcAsync<unknown>("projects", "unsnoozeThread", { threadID });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo despertar el hilo");
-        return;
+        reportRpcFailure(res, "No se pudo despertar el hilo");
+        return false;
       }
       applyThreadFromJson(threadID, res.json);
       toastOk("Hilo reactivado");
-      refreshAll(sessionId ?? Sessions.Routed()?.id);
+      return true;
     });
   }
 
@@ -676,7 +790,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
         ...(otherThreadID ? { otherThreadID } : {}),
       });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo resolver la colisión");
+        reportRpcFailure(res, "No se pudo resolver la colisión");
         return;
       }
       toastOk(
@@ -709,5 +823,8 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     handleSnoozeThread,
     handleUnsnoozeThread,
     handleResolveCollision,
+    handleStopThread,
+    handleResolveThread,
+    handleReopenThread,
   };
 }

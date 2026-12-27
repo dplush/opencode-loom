@@ -1,8 +1,23 @@
 import ui from "@opencode/ui";
-import { LABEL_MUTED, TEXT_HINT } from "./constants";
-import { renderChecklistCard, renderCollisionsBanner, renderFormCard, renderPermissionCard } from "./thread-cards";
+import { renderDetailBanners, renderDetailCards, renderDetailLive, renderDetailMessages, renderDetailStreaming } from "./thread-detail-zones";
 import { renderThreadChangesView } from "./thread-changes";
-import { emptyTimelineState, formatCountdown, formatDayTimeHeader, formatElapsedTime, formatPrBadgeText, formatQueuedLabel, formatRelativeTime, formatShortModelName, formatSnoozedUntilLabel, getPrPillFill, getPrStatusColor, getPrStatusTone, statusIcon } from "./format";
+import { emptyTimelineState, formatDayTimeHeader, formatElapsedTime, formatPrBadgeText, formatQueuedLabel, formatShortModelName, getPrPillFill, getPrStatusColor, getPrStatusTone, statusIcon } from "./format";
+import {
+  collisionsDigest,
+  detailBannersKey,
+  detailCardsKey,
+  detailChangesKey,
+  detailComposerKey,
+  detailHeaderKey,
+  detailLiveKey,
+  detailMessagesKey,
+  detailStreamingKey,
+  formsDigest,
+  messagesSignature,
+  permissionsDigest,
+  prDigest,
+  todosSignature,
+} from "./memo-keys";
 import { formatModelRef } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import type {
@@ -25,6 +40,16 @@ export function renderThreadDetail(
   const onRefreshPrStatus = callbacks?.onRefreshPrStatus ?? app.onRefreshPrStatus;
 
   const timeline = app.timelinesByThread.get(thread.id) ?? emptyTimelineState();
+  const threadSubTab = app.getThreadSubTab();
+  const diffSummary = thread.sessionID ? Diff.Summary(thread.sessionID) : null;
+  const changedFilesCount = diffSummary ? diffSummary.files : 0;
+  const changesLabel =
+    changedFilesCount > 0 ? `Cambios (${changedFilesCount})` : "Cambios";
+
+  // Reactive read only: typing re-runs this outer function, while each region
+  // Memo below decides whether its own subtree rebuilds.
+  replyEditor.Version();
+
   const combinedPermissions = mergePermissions(
     extractPendingPermissions(thread),
     timeline.pendingPermissions,
@@ -41,13 +66,6 @@ export function renderThreadDetail(
   const modelAnchorKey = `thread-model-btn-${thread.id}`;
   const menuAnchorKey = `thread-more-menu-${thread.id}`;
 
-  const threadSubTab = app.getThreadSubTab();
-  const diffSummary = thread.sessionID ? Diff.Summary(thread.sessionID) : null;
-  const changedFilesCount = diffSummary ? diffSummary.files : 0;
-  const changesLabel =
-    changedFilesCount > 0 ? `Cambios (${changedFilesCount})` : "Cambios";
-
-  const timelineNodes: UiNode[] = [];
   const streamingText = timeline.streamingText ?? "";
   const hasStreamingText = streamingText.trim().length > 0;
   const firstMsgTimestamp =
@@ -55,219 +73,8 @@ export function renderThreadDetail(
       ?.createdAt ??
     (thread.createdAt > 0 ? thread.createdAt : thread.updatedAt);
   const dayTimeLabel = formatDayTimeHeader(firstMsgTimestamp);
-
-  if (dayTimeLabel && (timeline.messages.length > 0 || thread.lastReportedSummary || hasStreamingText)) {
-    timelineNodes.push(
-      ui.row(
-        {
-          key: `day-time-${thread.id}`,
-          w: "full",
-          align: "center",
-          justify: "center",
-          gap: 8,
-          py: 2,
-        },
-        [
-          ui.text(dayTimeLabel, {
-            size: 10,
-            color: "text-weaker",
-            tabular: true,
-            noWrap: true,
-          }),
-        ],
-      ),
-    );
-  }
-
-  if (timeline.messages.length > 0) {
-    for (const msg of timeline.messages) {
-      if (msg.role === "user") {
-        timelineNodes.push(
-          ui.frame(
-            {
-              key: msg.id,
-              direction: "col",
-              w: "full",
-              px: 10,
-              py: 8,
-              gap: 4,
-              radius: 8,
-              fill: "surface-1",
-              border: "border-weak",
-              borderWidth: 1,
-            },
-            [
-              ui.row({ w: "full", align: "center", justify: "between" }, [
-                ui.text("Tú", { size: 11, weight: "semibold", color: "text-muted" }),
-                ...(msg.createdAt
-                  ? [
-                      ui.text(formatRelativeTime(msg.createdAt), {
-                        size: 10,
-                        color: "text-weaker",
-                        tabular: true,
-                      }),
-                    ]
-                  : []),
-              ]),
-              ui.text(msg.text, {
-                size: 12,
-                color: "text-strong",
-                wrap: true,
-                selectable: true,
-              }),
-            ],
-          ),
-        );
-      } else {
-        const messageText = msg.text;
-        timelineNodes.push(
-          ui.col({ key: msg.id, w: "full", gap: 4, py: 2, hoverGroup: true }, [
-            ...(msg.tools.length > 0
-              ? [
-                  ui.row(
-                    { w: "full", align: "center", gap: 4, wrap: true, pr: messageText ? 26 : 0 },
-                    [
-                      ui.icon("code", { size: 11, color: "icon-weaker" }),
-                      ui.text(msg.tools.join(" · "), {
-                        size: 10,
-                        color: "text-weaker",
-                        mono: true,
-                      }),
-                    ],
-                  ),
-                ]
-              : []),
-            ...(messageText
-              ? [
-                  ui.markdown({
-                    source: messageText,
-                    size: 12,
-                    selectable: true,
-                  }),
-                  ui.box(
-                    {
-                      pin: { top: 0, right: 0 },
-                      revealOnHover: true,
-                      radius: 5,
-                      fill: "bg-base",
-                      shrink: false,
-                    },
-                    [
-                      ui.iconButton({
-                        key: `copy-msg-${msg.id}`,
-                        icon: "copy",
-                        size: "small",
-                        variant: "ghost",
-                        label: "Copiar respuesta",
-                        help: "Copiar respuesta",
-                        onPress: view.Handler(() => {
-                          System.CopyText(messageText);
-                          Toast.Info("Respuesta copiada");
-                        }),
-                      }),
-                    ],
-                  ),
-                ]
-              : []),
-          ]),
-        );
-      }
-    }
-  } else {
-    if (timeline.loading && !timeline.loaded) {
-      timelineNodes.push(
-        ui.row({ w: "full", align: "center", gap: 8, py: 6 }, [
-          ui.loader({ size: 12 }),
-          ui.text("Cargando conversación...", TEXT_HINT),
-        ]),
-      );
-    }
-
-    if (thread.lastReportedSummary) {
-      timelineNodes.push(
-        ui.frame(
-          {
-            key: `summary-${thread.id}`,
-            direction: "col",
-            w: "full",
-            px: 10,
-            py: 8,
-            gap: 6,
-            radius: 8,
-            fill: "surface-1",
-            border: "border-weak",
-            borderWidth: 1,
-          },
-          [
-            ui.text("Último resumen", LABEL_MUTED),
-            ui.markdown({
-              source: thread.lastReportedSummary,
-              size: 12,
-              selectable: true,
-            }),
-          ],
-        ),
-      );
-    } else if (!timeline.loading && !hasStreamingText) {
-      timelineNodes.push(
-        ui.frame(
-          {
-            key: `goal-${thread.id}`,
-            direction: "col",
-            w: "full",
-            px: 10,
-            py: 8,
-            gap: 4,
-            radius: 8,
-            fill: "surface-1",
-            border: "border-weak",
-            borderWidth: 1,
-          },
-          [
-            ui.text("Objetivo del hilo", LABEL_MUTED),
-            ui.text(thread.goal || "Sin mensajes recientes todavía.", {
-              size: 12,
-              color: "text-weak",
-              wrap: true,
-              selectable: true,
-            }),
-          ],
-        ),
-      );
-    }
-  }
-
-  if (hasStreamingText) {
-    timelineNodes.push(
-      ui.col({ key: `streaming-${thread.id}`, w: "full", gap: 4, py: 2 }, [
-        ui.markdown({
-          key: `streaming-md-${thread.id}`,
-          source: streamingText,
-          streaming: true,
-          size: 12,
-          selectable: true,
-        }),
-      ]),
-    );
-  }
-
-  if (timeline.sessionMissing) {
-    timelineNodes.push(
-      ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
-        ui.icon("info", { size: 11, color: "icon-weaker" }),
-        ui.text("Sesión archivada · escribe abajo para continuar este hilo.", {
-          size: 11,
-          color: "text-weaker",
-          wrap: true,
-        }),
-      ]),
-    );
-  }
-
   const sendingReply = app.isSendingReply();
   const hasReplyText = replyEditor.Text().trim().length > 0;
-  const canSend = !sendingReply && hasReplyText;
-  const showStopAction = thread.status === "working" && !hasReplyText;
   const activeLabel =
     timeline.activeToolLabel ||
     timeline.activeStep?.label ||
@@ -279,24 +86,11 @@ export function renderThreadDetail(
     thread.updatedAt;
   const busyModel = app.getSettingModelThreadId() === thread.id;
   const busyDeleting = app.getDeletingThreadId() === thread.id;
-  const hasPrPill = Boolean(thread.prNumber || thread.prUrl || thread.prInfo);
-  const prFill = getPrPillFill(thread.prInfo);
-  const prColor = getPrStatusColor(thread.prInfo);
-  const prTone = getPrStatusTone(thread.prInfo);
-  const prBadgeText = formatPrBadgeText(thread.prNumber, thread.prInfo);
-  const prHelpParts: string[] = [];
-  if (thread.prInfo?.title) prHelpParts.push(thread.prInfo.title);
-  if (thread.prUrl) {
-    prHelpParts.push(thread.prUrl);
-  } else if (thread.prNumber !== undefined) {
-    prHelpParts.push(`Pull Request #${thread.prNumber}`);
-  } else {
-    prHelpParts.push("Pull Request");
-  }
-  const prHelpText = prHelpParts.join(" — ");
+  const queuedLabel = formatQueuedLabel(thread, snap.threads);
+  const prDigestValue = prDigest(thread);
 
-  return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
-    // ZONE 1: Fixed slim header + compact Chat | Cambios bar
+  // ZONE 1: Fixed slim header + compact Chat | Cambios bar
+  const headerZone = (): UiNode =>
     ui.col({ w: "full", shrink: false }, [
       ui.row({ w: "full", px: 8, py: 7, align: "center", justify: "between", gap: 6 }, [
         ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
@@ -483,238 +277,53 @@ export function renderThreadDetail(
           : []),
       ]),
       ui.divider(),
-    ]),
+    ]);
 
-    // ZONE 2: Either Chat timeline OR native Changes diff view
-    ...(threadSubTab === "changes"
-      ? [renderThreadChangesView(view, app, thread, timeline.sessionMissing)]
-      : [
-          ui.col(
-            {
-              key: `thread-timeline-${thread.id}`,
-              w: "full",
-              grow: 1,
-              shrink: true,
-              minH: 0,
-              scrollY: true,
-              stickBottom: true,
-              px: 12,
-              py: 10,
-              gap: 10,
-            },
-            [
-              ...(thread.status === "waiting_on_you" &&
-              thread.waitingReason &&
-              combinedPermissions.length === 0 &&
-              combinedForms.length === 0
-                ? [
-                    ui.frame(
-                      {
-                        key: `waiting-${thread.id}`,
-                        direction: "row",
-                        w: "full",
-                        px: 10,
-                        py: 7,
-                        gap: 6,
-                        radius: 6,
-                        align: "center",
-                        fill: "status-warning-bg",
-                        border: "border-weak",
-                        borderWidth: 1,
-                      },
-                      [
-                        ui.icon("circle-exclamation", { size: 12, tone: "warning" }),
-                        ui.text(thread.waitingReason, {
-                          size: 11,
-                          color: "text-strong",
-                          wrap: true,
-                          grow: 1,
-                          shrink: true,
-                          minW: 0,
-                        }),
-                      ],
-                    ),
-                  ]
-                : []),
-              ...(thread.collisions && thread.collisions.length > 0
-                ? [renderCollisionsBanner(view, app, snap, thread, callbacks)]
-                : []),
-              ...(thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now()
-                ? [
-                    ui.frame(
-                      {
-                        key: `rate-limit-${thread.id}`,
-                        direction: "row",
-                        w: "full",
-                        px: 10,
-                        py: 6,
-                        gap: 6,
-                        radius: 6,
-                        align: "center",
-                        fill: "status-warning-bg",
-                        border: "border-weak",
-                        borderWidth: 1,
-                      },
-                      [
-                        ui.icon("clock", { size: 12, tone: "warning", shrink: false }),
-                        ui.text(
-                          `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
-                          {
-                            size: 11,
-                            color: "status-warning",
-                            wrap: true,
-                            grow: 1,
-                            shrink: true,
-                            minW: 0,
-                          },
-                        ),
-                      ],
-                    ),
-                  ]
-                : []),
-              ...(thread.status === "snoozed"
-                ? [
-                    ui.frame(
-                      {
-                        key: `snoozed-${thread.id}`,
-                        direction: "row",
-                        w: "full",
-                        px: 10,
-                        py: 7,
-                        gap: 6,
-                        radius: 6,
-                        align: "center",
-                        justify: "between",
-                        fill: "surface-1",
-                        border: "border-weak",
-                        borderWidth: 1,
-                      },
-                      [
-                        ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
-                          ui.icon("clock", { size: 12, color: "icon-weak", shrink: false }),
-                          ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
-                            ui.text(formatSnoozedUntilLabel(thread.snoozedUntil), {
-                              size: 11,
-                              weight: "medium",
-                              color: "text-strong",
-                              wrap: true,
-                            }),
-                            ...(thread.snoozeNote
-                              ? [
-                                  ui.text(thread.snoozeNote, {
-                                    size: 10,
-                                    color: "text-weak",
-                                    wrap: true,
-                                  }),
-                                ]
-                              : []),
-                          ]),
-                        ]),
-                        ui.button({
-                          text: "Despertar ahora",
-                          size: "small",
-                          variant: "outline",
-                          onPress: view.Handler(() => {
-                            if (callbacks?.onUnsnoozeById) {
-                              callbacks.onUnsnoozeById(thread.id);
-                            } else if (callbacks?.onUnsnoozeThread) {
-                              callbacks.onUnsnoozeThread(thread, sessionId);
-                            } else {
-                              task.spawn(async () => {
-                                await Server.RpcAsync("projects", "unsnoozeThread", {
-                                  threadID: thread.id,
-                                });
-                                app.refreshAll(sessionId);
-                              });
-                            }
-                          }),
-                        }),
-                      ],
-                    ),
-                  ]
-                : []),
-              ...(thread.status === "queued"
-                ? [
-                    ui.frame(
-                      {
-                        key: `queued-${thread.id}`,
-                        direction: "row",
-                        w: "full",
-                        px: 10,
-                        py: 7,
-                        gap: 6,
-                        radius: 6,
-                        align: "center",
-                        fill: "surface-1",
-                        border: "border-weak",
-                        borderWidth: 1,
-                      },
-                      [
-                        ui.icon("bullet-list", { size: 12, color: "icon-weak", shrink: false }),
-                        ui.text(formatQueuedLabel(thread, snap.threads), {
-                          size: 11,
-                          color: "text-weak",
-                          wrap: true,
-                          grow: 1,
-                          shrink: true,
-                          minW: 0,
-                        }),
-                      ],
-                    ),
-                  ]
-                : []),
-              ...(timeline.todos.length > 0 ? [renderChecklistCard(timeline.todos)] : []),
-              ...timelineNodes,
-              ...combinedPermissions.map((perm) =>
-                renderPermissionCard(view, app, thread.id, perm, sessionId, false),
-              ),
-              ...combinedForms.map((form) =>
-                renderFormCard(view, app, thread.id, form, sessionId, false, callbacks),
-              ),
-              ...(thread.status === "working"
-                ? [
-                    ui.row(
-                      {
-                        key: `live-status-${thread.id}`,
-                        w: "full",
-                        align: "center",
-                        justify: "between",
-                        gap: 8,
-                        px: 8,
-                        py: 6,
-                        radius: 6,
-                        fill: "surface-1",
-                      },
-                      [
-                        ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
-                          ui.loader({ size: 12 }),
-                          ui.text(activeLabel, {
-                            size: 11,
-                            color: "text-weak",
-                            noWrap: true,
-                            truncate: true,
-                            grow: 1,
-                            shrink: true,
-                            minW: 0,
-                          }),
-                        ]),
-                        ui.text(formatElapsedTime(elapsedSince), {
-                          size: 11,
-                          color: "text-weaker",
-                          tabular: true,
-                          noWrap: true,
-                          shrink: false,
-                        }),
-                      ],
-                    ),
-                  ]
-                : []),
-            ],
-          ),
-        ]),
-
-    // ZONE 3: Fixed bottom (floating #PR pill + compact composer + model selector)
-    ui.col({ w: "full", shrink: false, fill: "bg-base" }, [
+  // ZONE 2 (chat): top banners + checklist, confirmed messages, live stream, cards, live status
+  const bannersZone = (): UiNode | null => renderDetailBanners({
+    view, app, snap, thread, sessionId, callbacks, timeline,
+    combinedPermissions, combinedForms, hasStreamingText, streamingText,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel,
+  });
+  const messagesZone = (): UiNode => renderDetailMessages({
+    view, app, snap, thread, sessionId, callbacks, timeline,
+    combinedPermissions, combinedForms, hasStreamingText, streamingText,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel,
+  });
+  const streamingZone = (): UiNode | null => renderDetailStreaming({
+    view, app, snap, thread, sessionId, callbacks, timeline,
+    combinedPermissions, combinedForms, hasStreamingText, streamingText,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel,
+  });
+  const cardsZone = (): UiNode | null => renderDetailCards({
+    view, app, snap, thread, sessionId, callbacks, timeline,
+    combinedPermissions, combinedForms, hasStreamingText, streamingText,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel,
+  });
+  const liveZone = (): UiNode | null => renderDetailLive({
+    view, app, snap, thread, sessionId, callbacks, timeline,
+    combinedPermissions, combinedForms, hasStreamingText, streamingText,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel,
+  });
+  // ZONE 3: Fixed bottom (floating #PR pill + compact composer + model selector)
+  const composerZone = (): UiNode => {
+    const busyModelNow = app.getSettingModelThreadId() === thread.id;
+    const hasPrPill = Boolean(thread.prNumber || thread.prUrl || thread.prInfo);
+    const prFill = getPrPillFill(thread.prInfo);
+    const prColor = getPrStatusColor(thread.prInfo);
+    const prTone = getPrStatusTone(thread.prInfo);
+    const prBadgeText = formatPrBadgeText(thread.prNumber, thread.prInfo);
+    const prHelpParts: string[] = [];
+    if (thread.prInfo?.title) prHelpParts.push(thread.prInfo.title);
+    if (thread.prUrl) {
+      prHelpParts.push(thread.prUrl);
+    } else if (thread.prNumber !== undefined) {
+      prHelpParts.push(`Pull Request #${thread.prNumber}`);
+    } else {
+      prHelpParts.push("Pull Request");
+    }
+    const prHelpText = prHelpParts.join(" — ");
+    return ui.col({ w: "full", shrink: false, fill: "bg-base" }, [
       ...(hasPrPill
         ? [
             ui.row({ w: "full", px: 10, pt: 6, pb: 4, align: "center", justify: "start" }, [
@@ -850,8 +459,8 @@ export function renderThreadDetail(
               py: 3,
               radius: 5,
               hover: "surface-hover",
-              cursor: busyModel ? "default" : "pointer",
-              disabled: busyModel,
+              cursor: busyModelNow ? "default" : "pointer",
+              disabled: busyModelNow,
               menuTrigger: true,
               shrink: false,
               help: activeModelRef || "Seleccionar modelo del hilo",
@@ -866,7 +475,7 @@ export function renderThreadDetail(
               ),
             },
             [
-              busyModel
+              busyModelNow
                 ? ui.loader({ size: 10 })
                 : ui.icon("models", { size: 11, color: "icon-weaker" }),
               ui.text(shortModelLabel, {
@@ -881,6 +490,147 @@ export function renderThreadDetail(
           ),
         ]),
       ]),
-    ]),
+    ]);
+  };
+
+  const chatColumn = (): UiNode =>
+    ui.col(
+      {
+        key: `thread-timeline-${thread.id}`,
+        w: "full",
+        grow: 1,
+        shrink: true,
+        minH: 0,
+        scrollY: true,
+        stickBottom: true,
+        px: 12,
+        py: 10,
+        gap: 10,
+      },
+      [
+        view.Memo(
+          `thread-banners-${thread.id}`,
+          detailBannersKey({
+            threadId: thread.id,
+            sessionId,
+            status: thread.status,
+            waitingReason: thread.waitingReason ?? "",
+            collisionsDigest: collisionsDigest(thread),
+            rateLimitedUntil: thread.rateLimitedUntil ?? 0,
+            snoozedUntil: thread.snoozedUntil ?? 0,
+            snoozeNote: thread.snoozeNote ?? "",
+            queuedLabel,
+            todosDigest: todosSignature(timeline.todos),
+            permissionsCount: combinedPermissions.length,
+            formsCount: combinedForms.length,
+          }),
+          bannersZone,
+        ),
+        view.Memo(
+          `thread-messages-${thread.id}`,
+          detailMessagesKey({
+            threadId: thread.id,
+            messagesSignature: messagesSignature(timeline.messages),
+            loading: timeline.loading,
+            loaded: timeline.loaded,
+            hasStreamingText,
+            lastReportedSummary: thread.lastReportedSummary ?? "",
+            goal: thread.goal ?? "",
+            dayTimeLabel,
+          }),
+          messagesZone,
+        ),
+        view.Memo(
+          `thread-streaming-${thread.id}`,
+          detailStreamingKey({ threadId: thread.id, streamingText }),
+          streamingZone,
+        ),
+        ...(timeline.sessionMissing
+          ? [
+              ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
+                ui.icon("info", { size: 11, color: "icon-weaker" }),
+                ui.text("Sesión archivada · escribe abajo para continuar este hilo.", {
+                  size: 11,
+                  color: "text-weaker",
+                  wrap: true,
+                }),
+              ]),
+            ]
+          : []),
+        view.Memo(
+          `thread-cards-${thread.id}`,
+          detailCardsKey({
+            threadId: thread.id,
+            sessionId,
+            permissionsDigest: permissionsDigest(combinedPermissions),
+            formsDigest: formsDigest(combinedForms),
+          }),
+          cardsZone,
+        ),
+        view.Memo(
+          `thread-live-${thread.id}`,
+          detailLiveKey({
+            threadId: thread.id,
+            status: thread.status,
+            activeLabel,
+            elapsedSince,
+            liveElapsedTick: app.getLiveElapsedTick(),
+          }),
+          liveZone,
+        ),
+      ],
+    );
+
+  const canSend = !sendingReply && hasReplyText;
+  const showStopAction = thread.status === "working" && !hasReplyText;
+
+  return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
+    view.Memo(
+      `thread-header-${thread.id}`,
+      detailHeaderKey({
+        threadId: thread.id,
+        sessionId,
+        title: thread.title,
+        status: thread.status,
+        tier: thread.tier ?? "",
+        threadSubTab,
+        changesLabel,
+        busyDeleting,
+        prDigest: prDigestValue,
+      }),
+      headerZone,
+    ),
+    ...(threadSubTab === "changes"
+      ? [
+          view.Memo(
+            `thread-changes-${thread.id}`,
+            detailChangesKey({
+              threadId: thread.id,
+              sessionId: thread.sessionID,
+              diffRevision: app.getDiffRevision(),
+              diffMode: Diff.Mode(),
+              sessionMissing: timeline.sessionMissing,
+            }),
+            () => renderThreadChangesView(view, app, thread, timeline.sessionMissing),
+          ),
+        ]
+      : [chatColumn()]),
+    view.Memo(
+      `thread-composer-${thread.id}`,
+      detailComposerKey({
+        threadId: thread.id,
+        sessionId,
+        status: thread.status,
+        hasReplyText,
+        sendingReply,
+        branch: thread.branch ?? "",
+        activeModelRef,
+        projectDefaultModel,
+        shortModelLabel,
+        busyModel,
+        prDigest: prDigestValue,
+      }),
+      composerZone,
+    ),
   ]);
 }

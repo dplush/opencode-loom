@@ -619,4 +619,5 @@ export interface ProjectsApp {
     answer: Record<string, unknown>,
     sessionId: string,
   ) => void;
+  getSidebarVersion?: () => number;
 }

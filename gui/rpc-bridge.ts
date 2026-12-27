@@ -4,6 +4,8 @@ import { formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryLi
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
+import { createRefreshGate, type RefreshRun } from "./refresh-gate";
+import { timelineChanged } from "./timeline-diff";
 import { createSettingsActions } from "./rpc-actions-settings";
 import { createSuggestionActions } from "./rpc-actions-suggestions";
 import { createThreadActions } from "./rpc-actions-threads";
@@ -99,6 +101,7 @@ export interface GuiMutableState {
   artifactPreviewProjectId: string | null;
   artifactPreviewSessionId: string | null;
   artifactPreviewRevision: number;
+  localUiRevision?: number;
 }
 
 export interface GuiMaps {
@@ -167,6 +170,8 @@ export interface RpcBridgeDeps {
     ensureLiveElapsedTicker: () => void;
     releaseThreadDiff: (sessionId: string) => void;
     openProjectSettings: (snap: ProjectSnapshot) => void;
+    isThreadOpen?: (threadID: string) => boolean;
+    recomputeProjectSummary?: (snap: ProjectSnapshot) => void;
   };
 }
 
@@ -273,10 +278,14 @@ export function renderConnectionBanner(
 export function createRpcBridge(deps: RpcBridgeDeps) {
   const { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System } = deps.services;
   const { editors, state, maps, signals, callbacks } = deps;
-  const LIVE_TIMELINE_THROTTLE_MS = 500;
+  const LIVE_TIMELINE_THROTTLE_MS = 800;
   let lastLiveTimelineFetchAt = 0;
   let pendingLiveTimelineTask: TaskHandle | null = null;
   let pendingLiveTimelineThreadId: string | null = null;
+  const refreshGate = createRefreshGate();
+  const deferredSilentTimeline = new Set<string>();
+  const isThreadOpen = (threadID: string): boolean =>
+    callbacks.isThreadOpen ? callbacks.isThreadOpen(threadID) : state.selectedThreadId === threadID;
 
   const toastError = (title: string) => Toast.Show({ title, variant: "error" });
   const toastOk = (title: string) => Toast.Show({ title, variant: "success" });
@@ -304,14 +313,29 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
 
   function loadThreadTimeline(threadID: string, silent = false): void {
     if (maps.timelineInFlight.has(threadID)) return;
+    // A silent reload requested while a full refresh is in flight (the common
+    // `refreshAll(); loadThreadTimeline(id, true)` pair) is absorbed by the
+    // refresh, which reloads the deferred/selected timelines once at the end.
+    if (silent && refreshGate.isInFlight()) {
+      deferredSilentTimeline.add(threadID);
+      return;
+    }
+    startTimelineLoad(threadID, silent);
+  }
+
+  function startTimelineLoad(threadID: string, silent: boolean): void {
+    if (maps.timelineInFlight.has(threadID)) return;
     maps.timelineInFlight.add(threadID);
     const existing = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
     if (!silent) {
       maps.timelinesByThread.set(threadID, { ...existing, loading: true, error: null });
-      state.timelineRevision += 1;
-      signals.timeline();
+      if (isThreadOpen(threadID)) {
+        state.timelineRevision += 1;
+        signals.timeline();
+      }
     }
     task.spawn(async () => {
+      let changed = false;
       try {
         const res = await Server.RpcAsync<unknown>("projects", "getThreadTimeline", {
           threadID,
@@ -319,14 +343,16 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         });
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
         if (!res.ok) {
-          maps.timelinesByThread.set(threadID, {
+          const failed = {
             ...current,
             loading: false,
             loaded: true,
             error: res.error ?? `Error ${res.status}`,
             sessionMissing: res.status === 404 ? true : current.sessionMissing,
             updatedAt: Date.now(),
-          });
+          };
+          maps.timelinesByThread.set(threadID, failed);
+          changed = timelineChanged(current, failed);
           return;
         }
         const payload = unwrapRpc(res.json);
@@ -349,7 +375,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
         const prevFormKey = (current.pendingForms ?? []).map((f) => f.formID).join(",");
         const nextFormKey = payloadForms.map((f) => f.formID).join(",");
-        maps.timelinesByThread.set(threadID, {
+        const nextTimeline = {
           loading: false,
           loaded: true,
           error: null,
@@ -362,22 +388,30 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           model,
           updatedAt: Date.now(),
           streamingText: "",
-        });
+        };
+        maps.timelinesByThread.set(threadID, nextTimeline);
+        changed = timelineChanged(current, nextTimeline);
         if (prevPermKey !== nextPermKey || prevFormKey !== nextFormKey) signals.panel();
       } catch (err) {
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
-        maps.timelinesByThread.set(threadID, {
+        const failed = {
           ...current,
           loading: false,
           loaded: true,
           error: String(err),
           updatedAt: Date.now(),
-        });
+        };
+        maps.timelinesByThread.set(threadID, failed);
+        changed = timelineChanged(current, failed);
       } finally {
         maps.timelineInFlight.delete(threadID);
-        state.timelineRevision += 1;
         callbacks.ensureLiveElapsedTicker();
-        signals.timeline();
+        // Only the open thread gets its own signal, and only when the payload
+        // really changed (identical silent polls are free).
+        if (changed && isThreadOpen(threadID)) {
+          state.timelineRevision += 1;
+          signals.timeline();
+        }
       }
     });
   }
@@ -399,7 +433,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         pendingLiveTimelineTask = null;
         const targetId = pendingLiveTimelineThreadId;
         pendingLiveTimelineThreadId = null;
-        if (!targetId || targetId !== state.selectedThreadId) return;
+        if (!targetId || !isThreadOpen(targetId)) return;
         lastLiveTimelineFetchAt = Date.now();
         loadThreadTimeline(targetId, true);
       },
@@ -407,6 +441,20 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   }
 
   function refreshAll(explicitSessionId?: string, retryAttempt = 0): void {
+    const request = {
+      ...(explicitSessionId !== undefined ? { sessionId: explicitSessionId } : {}),
+      ...(retryAttempt > 0 ? { retryAttempt } : {}),
+    };
+    const token = refreshGate.begin(request);
+    // Coalesced: a run is already in flight and will pick this request up.
+    if (token === null) return;
+    runRefresh({ token, request });
+  }
+
+  function runRefresh(run: RefreshRun): void {
+    const token = run.token;
+    const explicitSessionId = run.request.sessionId;
+    const retryAttempt = run.request.retryAttempt ?? 0;
     state.loading = true;
     if (retryAttempt === 0) state.lastError = null;
     let scheduledTransientRetry = false;
@@ -431,7 +479,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const listRes = await Server.RpcAsync<unknown>("projects", "listProjects", {});
         if (!listRes.ok) {
           if (handleFailure("listProjects", listRes)) return;
-        } else {
+        } else if (refreshGate.apply(token)) {
           state.rpcBlocked = false;
           const rawProjects = getProp(unwrapRpc(listRes.json), "projects");
           if (isProjectSummaryList(rawProjects)) {
@@ -449,6 +497,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           if (handleFailure("getProject", snapRes)) return;
           return;
         }
+        if (!refreshGate.apply(token)) return;
         state.rpcBlocked = false;
         const rawSnap = storeSnapshotFromJson(snapRes.json);
         if (!rawSnap) return;
@@ -466,32 +515,49 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         ) {
           state.selectedThreadId = null;
         }
-        for (const thread of rawSnap.threads) {
-          if (thread.status === "waiting_on_you") loadThreadTimeline(thread.id, true);
-        }
       } catch (err) {
         state.lastError = String(err);
       } finally {
-        if (!scheduledTransientRetry) {
-          state.loading = false;
-          callbacks.ensureLiveElapsedTicker();
-          signals.all();
-          if (state.selectedThreadId && !state.rpcBlocked) {
-            loadThreadTimeline(state.selectedThreadId, true);
-          }
+        if (scheduledTransientRetry) {
+          refreshGate.finish(token);
+          return;
         }
+        state.loading = false;
+        callbacks.ensureLiveElapsedTicker();
+        // Only touch the signals whose data changed: sidebar summaries + panel.
+        signals.sidebar();
+        signals.panel();
+        const deferred = Array.from(deferredSilentTimeline);
+        deferredSilentTimeline.clear();
+        if (state.selectedThreadId && !state.rpcBlocked) deferred.push(state.selectedThreadId);
+        const nextRun = refreshGate.finish(token);
+        const seen = new Set<string>();
+        for (const threadID of deferred) {
+          if (seen.has(threadID) || state.rpcBlocked) continue;
+          seen.add(threadID);
+          startTimelineLoad(threadID, true);
+        }
+        if (nextRun) runRefresh(nextRun);
       }
     });
   }
 
-  function refreshBackgroundProject(projectID: string): void {
+  // Refreshes a single project snapshot without `listProjects` and without
+  // touching dialogs/footer signals.
+  function refreshProject(projectID: string): void {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "getProject", { projectID });
-      if (res.ok && storeSnapshotFromJson(res.json)) {
-        signals.sidebar();
-        signals.panel();
-      }
+      if (!res.ok) return;
+      const rawSnap = storeSnapshotFromJson(res.json);
+      if (!rawSnap) return;
+      callbacks.recomputeProjectSummary?.(rawSnap);
+      signals.sidebar();
+      signals.panel();
     });
+  }
+
+  function refreshBackgroundProject(projectID: string): void {
+    refreshProject(projectID);
   }
 
   function loadProjectUsage(projectID: string, force = false): void {
@@ -603,6 +669,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     loadThreadTimeline,
     scheduleLiveTimelineReload,
     refreshAll,
+    refreshProject,
     refreshBackgroundProject,
     loadProjectUsage,
     openProjectSettingsBySummary,

@@ -2,6 +2,19 @@ import ui from "@opencode/ui";
 import { renderArtifactPreview } from "./artifact-viewer";
 import { TEXT_FAINT } from "./constants";
 import { renderAutomationsTab, renderContextTab, type ContextViewCallbacks } from "./context-view";
+import {
+  automationsTabKey,
+  contextTabKey,
+  homeProjectsDigest,
+  listProjectDigest,
+  missionControlKey,
+  overviewShellKey,
+  panelHeaderKey,
+  threadFilterKey,
+  threadListRegionKey,
+  threadsDigest,
+  timelinePendingDigest,
+} from "./memo-keys";
 import { renderMissionControlView } from "./mission-control";
 import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
 import { renderConnectionBanner, type createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
@@ -24,6 +37,8 @@ export interface InitSlotsDeps {
   sidebarSignal: { Version(): number };
   panelSignal: { Version(): number };
   timelineSignal: { Version(): number };
+  streamingSignal: { Version(): number };
+  liveSignal: { Version(): number };
   missionControlSignal: { Version(): number };
   Sessions: SessionsService;
   Server: ServerService;
@@ -56,6 +71,8 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     sidebarSignal,
     panelSignal,
     timelineSignal,
+    streamingSignal,
+    liveSignal,
     missionControlSignal,
     Sessions,
     Server,
@@ -87,21 +104,17 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     at: "home.main",
     order: 5,
     render: (view) => {
-      const sideVer = sidebarSignal.Version();
+      // Reactive read only; the Memo key is the visible project digest.
+      void sidebarSignal.Version();
       const projects = state.projects.filter((p) => p.archived !== true);
       const pinnedProjects = projects.filter((p) => p.pinned);
       const visibleProjects = pinnedProjects.length > 0 ? pinnedProjects : projects;
       const heading = pinnedProjects.length > 0 ? "Proyectos fijados" : "Proyectos";
-      const digest = visibleProjects
-        .map(
-          (p) =>
-            `${p.id}:${p.name}:${p.icon ?? ""}:${p.color ?? ""}:${p.workingCount}:${p.waitingCount}:${p.paused ? 1 : 0}:${p.totalThreads}`,
-        )
-        .join(",");
+      const digest = homeProjectsDigest(visibleProjects);
 
       return view.Memo(
         "home-projects",
-        `${sideVer}:${digest}`,
+        digest,
         () =>
           ui.col({ w: "full", maxW: 760, px: 16, py: 12, gap: 10 }, [
             ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
@@ -272,7 +285,7 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     onFocus: () => rpc.loadWorkspaceOverview(state.missionControlOverview !== null),
     render: (view, props) => {
       const mcVer = missionControlSignal.Version();
-      const sideVer = sidebarSignal.Version();
+      void sidebarSignal.Version();
       const routedId = Sessions.Routed()?.id ?? props.sessionId;
       const activeProjectId = routedId ? (maps.snapshotsBySession.get(routedId)?.project.id ?? null) : null;
       if (!state.missionControlOverview && !state.missionControlLoading && !state.missionControlError) {
@@ -280,7 +293,13 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
       }
       return view.Memo(
         "mission-control-panel",
-        `${mcVer}:${sideVer}:${state.missionControlRevision}:${state.missionControlLoading}:${state.missionControlError ?? ""}:${activeProjectId ?? ""}`,
+        missionControlKey({
+          mcVersion: mcVer,
+          revision: state.missionControlRevision,
+          loading: state.missionControlLoading,
+          error: state.missionControlError ?? "",
+          activeProjectId: activeProjectId ?? "",
+        }),
         () =>
           renderMissionControlView(
             view,
@@ -341,18 +360,17 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     render: (view, props) => {
       const panelVer = panelSignal.Version();
       const sideVer = sidebarSignal.Version();
+      const timelineVer = timelineSignal.Version();
+      const streamingVer = streamingSignal.Version();
+      const liveVer = liveSignal.Version();
+      const filterVer = filterEditor.Version();
+      const replyVer = replyEditor.Version();
       if (props.sessionId && props.sessionId !== state.lastLoadedSessionId && !state.loading) {
         rpc.refreshAll(props.sessionId);
       }
       const snap = maps.snapshotsBySession.get(props.sessionId);
       const activeSelectedId = snap ? (maps.selectedThreadByProject.get(snap.project.id) ?? null) : null;
       const selectedThread = snap && activeSelectedId ? (snap.threads.find((t) => t.id === activeSelectedId) ?? null) : null;
-      const isPreviewOpen = Boolean(
-        state.artifactPreview && snap && (!state.artifactPreviewProjectId || state.artifactPreviewProjectId === snap.project.id),
-      );
-      const isThreadDetailOpen = Boolean(selectedThread && !isPreviewOpen);
-      const timelineVer = isThreadDetailOpen ? timelineSignal.Version() : 0;
-      const workingTick = isThreadDetailOpen && selectedThread?.status === "working" ? state.liveElapsedTick : 0;
       const filterText = filterEditor.Text();
       const autoState = snap && state.activeTab === "automations" ? maps.automationsByProject.get(snap.project.id) : undefined;
       const autoKey = autoState
@@ -370,7 +388,37 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
 
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${snap?.project.id ?? ""}:${state.activeTab}:${state.threadSubTab}:${activeSelectedId ?? ""}:${state.listDensity}:${state.threadFilterMode}:${state.threadSortMode}:${previewKey}:${filterEditor.Version()}:${isThreadDetailOpen ? replyEditor.Version() : 0}:${panelVer}:${sideVer}:${timelineVer}:${isThreadDetailOpen ? state.timelineRevision : 0}:${state.modelsCatalogVersion}:${isThreadDetailOpen ? state.diffRevision : 0}:${isThreadDetailOpen ? Diff.Mode() : ""}:${workingTick}:${state.projects.length}:${state.loading}:${state.sendingReply}:${state.cleaningMode ?? ""}:${state.settingModelThreadId ?? ""}:${state.deletingThreadId ?? ""}:${state.removingContextId ?? ""}:${state.deletingAutomationId ?? ""}:${state.memoryBusyKey ?? ""}:${autoKey}:${maps.pendingPermissionBusy.size}:${state.rpcBlocked}:${state.lastError ?? ""}`,
+        overviewShellKey({
+          sessionId: props.sessionId,
+          projectId: snap?.project.id ?? "",
+          activeTab: state.activeTab,
+          threadSubTab: state.threadSubTab,
+          selectedThreadId: activeSelectedId ?? "",
+          previewKey,
+          panelVersion: panelVer,
+          sidebarVersion: sideVer,
+          timelineVersion: timelineVer,
+          streamingVersion: streamingVer,
+          liveVersion: liveVer,
+          modelsCatalogVersion: state.modelsCatalogVersion,
+          diffRevision: state.diffRevision,
+          diffMode: Diff.Mode(),
+          filterEditorVersion: filterVer,
+          replyEditorVersion: replyVer,
+          loading: state.loading,
+          sendingReply: state.sendingReply,
+          cleaningMode: state.cleaningMode ?? "",
+          settingModelThreadId: state.settingModelThreadId ?? "",
+          deletingThreadId: state.deletingThreadId ?? "",
+          removingContextId: state.removingContextId ?? "",
+          deletingAutomationId: state.deletingAutomationId ?? "",
+          memoryBusyKey: state.memoryBusyKey ?? "",
+          autoKey,
+          pendingPermissionBusy: maps.pendingPermissionBusy.size,
+          rpcBlocked: state.rpcBlocked,
+          lastError: state.lastError ?? "",
+          projectsCount: state.projects.length,
+        }),
         () => {
           if (!snap) {
             return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
@@ -435,90 +483,169 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
             return renderThreadDetail(view, app, snap, selectedThread, props.sessionId, threadViewCallbacks);
           }
 
-          const idleCount = snap.threads.filter((t) => t.status === "idle").length;
-          const resolvedCount = snap.threads.filter((t) => t.status === "resolved").length;
-          const activeCount = snap.threads.filter((t) => t.status !== "resolved").length;
+          let idleCount = 0;
+          let resolvedCount = 0;
+          let activeCount = 0;
+          for (const thread of snap.threads) {
+            if (thread.status === "idle") idleCount += 1;
+            if (thread.status === "resolved") resolvedCount += 1;
+            else activeCount += 1;
+          }
           const threadsLabel = activeCount > 0 ? `Hilos (${activeCount})` : `Hilos (${snap.threads.length})`;
+          const projectId = snap.project.id;
+          const currentSnap = (): ProjectSnapshot => maps.snapshotsByProject.get(projectId) ?? snap;
+          const activeTab = state.activeTab;
+          const openGroupsDigest = Object.keys(app.openGroups)
+            .map((key) => `${key}:${app.openGroups[key] ? 1 : 0}`)
+            .join(",");
 
           return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
-            ui.col({ w: "full", shrink: false }, [
-              ui.row({ w: "full", px: 10, pt: 4, pb: 0, align: "center", justify: "between", gap: 4 }, [
-                ui.tabs({
-                  value: state.activeTab,
-                  variant: "underline",
-                  size: "small",
-                  items: [
-                    { id: "threads", label: threadsLabel },
-                    { id: "context", label: "Contexto" },
-                    { id: "automations", label: "Programadas" },
-                  ],
-                  onChange: view.Handler((ev) => {
-                    const nextTab: PanelTab = ev.value === "context" ? "context" : ev.value === "automations" ? "automations" : "threads";
-                    state.activeTab = nextTab;
-                    if (nextTab === "automations") rpc.loadAutomations(snap.project.id);
-                    firePanel();
-                  }),
-                }),
-                ui.row({ align: "center", gap: 1, pb: 4, shrink: false }, [
-                  ui.iconButton({
-                    icon: "plus", size: "small", variant: "ghost", label: "Nuevo hilo", help: "Lanzar nuevo hilo manual",
-                    onPress: view.Handler(() => openNewThreadDialog(snap.project.id)),
-                  }),
-                  ui.iconButton({
-                    icon: "refresh", size: "small", variant: "ghost", label: "Refrescar", help: "Refrescar proyecto", disabled: state.loading,
-                    onPress: view.Handler(() => {
-                      rpc.refreshAll(props.sessionId);
-                      if (state.activeTab === "automations") rpc.loadAutomations(snap.project.id, true);
+            view.Memo(
+              `panel-header-${projectId}`,
+              panelHeaderKey({
+                projectId,
+                sessionId: props.sessionId,
+                activeTab,
+                threadsLabel,
+                idleCount,
+                resolvedCount,
+                loading: state.loading,
+                cleaningMode: state.cleaningMode ?? "",
+                listDensity: state.listDensity,
+              }),
+              () =>
+                ui.col({ w: "full", shrink: false }, [
+                  ui.row({ w: "full", px: 10, pt: 4, pb: 0, align: "center", justify: "between", gap: 4 }, [
+                    ui.tabs({
+                      value: activeTab,
+                      variant: "underline",
+                      size: "small",
+                      items: [
+                        { id: "threads", label: threadsLabel },
+                        { id: "context", label: "Contexto" },
+                        { id: "automations", label: "Programadas" },
+                      ],
+                      onChange: view.Handler((ev) => {
+                        const nextTab: PanelTab = ev.value === "context" ? "context" : ev.value === "automations" ? "automations" : "threads";
+                        state.activeTab = nextTab;
+                        if (nextTab === "automations") rpc.loadAutomations(projectId);
+                        firePanel();
+                      }),
                     }),
-                  }),
-                  ui.iconButton({
-                    icon: "settings-gear", size: "small", variant: "ghost", label: "Ajustes", help: "Ajustes del proyecto",
-                    onPress: view.Handler(() => openProjectSettings(snap)),
-                  }),
-                  ui.iconButton({
-                    key: "panel-more-menu", icon: "outline-dots", size: "small", variant: "ghost",
-                    label: "Más acciones", help: "Acciones del proyecto", menuTrigger: true,
-                    onPress: view.Handler(async () => {
-                      const picked = await Menu.OpenAsync({
-                        anchorKey: "panel-more-menu", side: "bottom", align: "end", label: "Acciones del proyecto",
-                        items: [
-                          { id: "new-thread", title: "Nuevo hilo manual", icon: "plus" },
-                          { id: "settings", title: "Ajustes del proyecto", icon: "settings-gear" },
-                          { id: "refresh", title: "Refrescar", icon: "refresh" },
-                          { id: "toggle-density", title: state.listDensity === "compact" ? "Densidad: Cómoda" : "Densidad: Compacta", icon: "bullet-list" },
-                          { kind: "separator" },
-                          { id: "cleanup-idle", title: idleCount > 0 ? `Limpiar inactivos (${idleCount})` : "Limpiar inactivos", icon: "archive", enabled: idleCount > 0 && state.cleaningMode === null },
-                          { id: "delete-resolved", title: resolvedCount > 0 ? `Borrar resueltos (${resolvedCount})` : "Borrar resueltos", icon: "trash", danger: true, enabled: resolvedCount > 0 && state.cleaningMode === null },
-                        ],
-                      });
-                      if (picked === "new-thread") openNewThreadDialog(snap.project.id);
-                      else if (picked === "settings") openProjectSettings(snap);
-                      else if (picked === "refresh") rpc.refreshAll(props.sessionId);
-                      else if (picked === "toggle-density") setListDensity(state.listDensity === "compact" ? "comfortable" : "compact");
-                      else if (picked === "cleanup-idle") rpc.handleCleanupIdle(snap.project.id, props.sessionId);
-                      else if (picked === "delete-resolved") rpc.handleDeleteResolved(snap.project.id, resolvedCount, props.sessionId);
-                    }),
-                  }),
+                    ui.row({ align: "center", gap: 1, pb: 4, shrink: false }, [
+                      ui.iconButton({
+                        icon: "plus", size: "small", variant: "ghost", label: "Nuevo hilo", help: "Lanzar nuevo hilo manual",
+                        onPress: view.Handler(() => openNewThreadDialog(projectId)),
+                      }),
+                      ui.iconButton({
+                        icon: "refresh", size: "small", variant: "ghost", label: "Refrescar", help: "Refrescar proyecto", disabled: state.loading,
+                        onPress: view.Handler(() => {
+                          rpc.refreshAll(props.sessionId);
+                          if (state.activeTab === "automations") rpc.loadAutomations(projectId, true);
+                        }),
+                      }),
+                      ui.iconButton({
+                        icon: "settings-gear", size: "small", variant: "ghost", label: "Ajustes", help: "Ajustes del proyecto",
+                        onPress: view.Handler(() => openProjectSettings(currentSnap())),
+                      }),
+                      ui.iconButton({
+                        key: "panel-more-menu", icon: "outline-dots", size: "small", variant: "ghost",
+                        label: "Más acciones", help: "Acciones del proyecto", menuTrigger: true,
+                        onPress: view.Handler(async () => {
+                          const picked = await Menu.OpenAsync({
+                            anchorKey: "panel-more-menu", side: "bottom", align: "end", label: "Acciones del proyecto",
+                            items: [
+                              { id: "new-thread", title: "Nuevo hilo manual", icon: "plus" },
+                              { id: "settings", title: "Ajustes del proyecto", icon: "settings-gear" },
+                              { id: "refresh", title: "Refrescar", icon: "refresh" },
+                              { id: "toggle-density", title: state.listDensity === "compact" ? "Densidad: Cómoda" : "Densidad: Compacta", icon: "bullet-list" },
+                              { kind: "separator" },
+                              { id: "cleanup-idle", title: idleCount > 0 ? `Limpiar inactivos (${idleCount})` : "Limpiar inactivos", icon: "archive", enabled: idleCount > 0 && state.cleaningMode === null },
+                              { id: "delete-resolved", title: resolvedCount > 0 ? `Borrar resueltos (${resolvedCount})` : "Borrar resueltos", icon: "trash", danger: true, enabled: resolvedCount > 0 && state.cleaningMode === null },
+                            ],
+                          });
+                          if (picked === "new-thread") openNewThreadDialog(projectId);
+                          else if (picked === "settings") openProjectSettings(currentSnap());
+                          else if (picked === "refresh") rpc.refreshAll(props.sessionId);
+                          else if (picked === "toggle-density") setListDensity(state.listDensity === "compact" ? "comfortable" : "compact");
+                          else if (picked === "cleanup-idle") rpc.handleCleanupIdle(projectId, props.sessionId);
+                          else if (picked === "delete-resolved") rpc.handleDeleteResolved(projectId, resolvedCount, props.sessionId);
+                        }),
+                      }),
+                    ]),
+                  ]),
+                  ui.divider(),
                 ]),
-              ]),
-              ui.divider(),
-              ...(state.activeTab === "threads"
-                ? [
-                    ui.box({ w: "full", px: 10, pt: 8, pb: 4 }, [
+            ),
+            ...(activeTab === "threads"
+              ? [
+                  view.Memo(
+                    `thread-filter-${projectId}`,
+                    threadFilterKey({ projectId, clearable: filterText.length > 0 }),
+                    () => ui.box({ w: "full", px: 10, pt: 8, pb: 4 }, [
                       ui.field({ key: "filter-threads", editor: filterEditor, placeholder: "Buscar hilos...", icon: "magnifying-glass", clearable: filterText.length > 0 }),
                     ]),
-                  ]
-                : []),
-            ]),
+                  ),
+                ]
+              : []),
             ui.col(
-              { key: `panel-scroll-${state.activeTab}`, w: "full", grow: 1, shrink: true, minH: 0, scrollY: true, px: 10, py: 8, gap: 10 },
+              { key: `panel-scroll-${activeTab}`, w: "full", grow: 1, shrink: true, minH: 0, scrollY: true, px: 10, py: 8, gap: 10 },
               [
                 renderConnectionBanner(view, bannerOpts),
-                ...(state.activeTab === "threads"
-                  ? renderThreadsList(view, app, snap, filterText, props.sessionId, threadViewCallbacks)
-                  : state.activeTab === "context"
-                    ? renderContextTab(view, app, snap, props.sessionId, contextViewCallbacks)
-                    : renderAutomationsTab(view, app, snap)),
+                ...(activeTab === "threads"
+                  ? [
+                      view.Memo(
+                        `thread-list-${projectId}`,
+                        threadListRegionKey({
+                          projectId,
+                          sessionId: props.sessionId,
+                          threadsDigest: threadsDigest(snap.threads),
+                          timelinePendingDigest: timelinePendingDigest(snap.threads, maps.timelinesByThread),
+                          projectDigest: listProjectDigest(snap.project),
+                          filterText,
+                          filterMode: state.threadFilterMode,
+                          sortMode: state.threadSortMode,
+                          density: state.listDensity,
+                          cleaningMode: state.cleaningMode ?? "",
+                          pendingPermissionBusy: maps.pendingPermissionBusy.size,
+                          openGroupsDigest,
+                          localUiRevision: state.localUiRevision ?? 0,
+                        }),
+                        () =>
+                          ui.col(
+                            { w: "full", gap: 10 },
+                            renderThreadsList(view, app, snap, filterText, props.sessionId, threadViewCallbacks),
+                          ),
+                      ),
+                    ]
+                  : activeTab === "context"
+                    ? [
+                        view.Memo(
+                          `context-tab-${projectId}`,
+                          contextTabKey({
+                            projectId,
+                            sessionId: props.sessionId,
+                            projectDigest: listProjectDigest(snap.project),
+                            removingContextId: state.removingContextId ?? "",
+                            memoryBusyKey: state.memoryBusyKey ?? "",
+                            modelsCatalogVersion: state.modelsCatalogVersion,
+                            localUiRevision: state.localUiRevision ?? 0,
+                          }),
+                          () => ui.col({ w: "full", gap: 10 }, renderContextTab(view, app, snap, props.sessionId, contextViewCallbacks)),
+                        ),
+                      ]
+                    : [
+                        view.Memo(
+                          `automations-tab-${projectId}`,
+                          automationsTabKey({
+                            projectId,
+                            autoKey,
+                            deletingAutomationId: state.deletingAutomationId ?? "",
+                            localUiRevision: state.localUiRevision ?? 0,
+                          }),
+                          () => ui.col({ w: "full", gap: 10 }, renderAutomationsTab(view, app, snap)),
+                        ),
+                      ]),
               ],
             ),
           ]);
@@ -526,5 +653,4 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
       );
     },
   });
-
 }

@@ -19,7 +19,9 @@ export function registerMessageFooterSlot(ctx: WindowContext, app: ProjectsApp):
     at: "session.message.footer",
     order: 10,
     render: (view, props) => {
-      const version = app.changed.Version();
+      // Thread patches no longer fire `changed`; the footer follows sidebar updates
+      // and its Memo key only changes when a launched thread's visible fields do.
+      void app.getSidebarVersion?.();
       const snap = app.snapshotsBySession.get(props.sessionId);
       if (!snap || props.sessionId !== snap.project.coordinatorSessionID) {
         return null;
@@ -40,7 +42,7 @@ export function registerMessageFooterSlot(ctx: WindowContext, app: ProjectsApp):
 
       return view.Memo(
         `message-threads-${props.messageId}`,
-        `${props.sessionId}:${props.messageId}:${version}:${signature}`,
+        `${props.sessionId}:${props.messageId}:${signature}`,
         () =>
           ui.row(
             {

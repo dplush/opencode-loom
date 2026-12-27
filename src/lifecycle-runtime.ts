@@ -123,6 +123,7 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
     if (project.archived === true) return store.getSnapshot(projectID);
     const now = nowMs();
     const threads = await store.listThreads(projectID);
+    const workingIDs: string[] = [];
     for (const thread of threads) {
       if (buildArchivedWorkingThreadPatch(thread, now) === undefined) continue;
       if (thread.sessionID) {
@@ -132,8 +133,9 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
           /* Session may be gone; still resolve the thread cleanly. */
         }
       }
-      await store.mutateThread(thread.id, (current) => buildArchivedWorkingThreadPatch(current, now));
+      workingIDs.push(thread.id);
     }
+    await store.mutateThreads(workingIDs, (current) => buildArchivedWorkingThreadPatch(current, now));
     const suspended = await suspendProjectAutomations(project);
     const archived = await store.mutateProject(projectID, (current) => ({
       ...current,

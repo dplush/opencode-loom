@@ -237,27 +237,29 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     const finishedSet = new Set(finishedThreadIDs);
     const threads = await store.listThreads(projectID);
     if (signal.aborted) return;
-    let clearedAny = false;
+    const siblingIDs: string[] = [];
     for (const sibling of threads) {
       if (signal.aborted) return;
       if (!sibling.collisions?.some((item) => finishedSet.has(item.otherThreadID))) continue;
-      const updated = await store.mutateThread(sibling.id, (current) => {
-        const existing = current.collisions ?? [];
-        const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
-        return remaining.length === existing.length
-          ? undefined
-          : {
-              ...current,
-              collisions: remaining.length > 0 ? remaining : undefined,
-              updatedAt: nowMs(),
-            };
-      });
-      if (updated) {
-        clearedAny = true;
-        await deps.emitChange(projectID, "collisions_cleared", updated.id, updated);
-      }
+      siblingIDs.push(sibling.id);
     }
-    if (clearedAny) await deps.syncCoordinatorContext(projectID);
+    if (siblingIDs.length === 0) return;
+    const cleared = await store.mutateThreads(siblingIDs, (current) => {
+      const existing = current.collisions ?? [];
+      const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
+      return remaining.length === existing.length
+        ? undefined
+        : {
+            ...current,
+            collisions: remaining.length > 0 ? remaining : undefined,
+            updatedAt: nowMs(),
+          };
+    });
+    if (cleared.length === 0) return;
+    for (const updated of cleared) {
+      await deps.emitChange(projectID, "collisions_cleared", updated.id, updated);
+    }
+    await deps.syncCoordinatorContext(projectID);
   };
 
   const activeDrains = new Map<string, Promise<ThreadRecord[]>>();
@@ -709,24 +711,31 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
 
     const resolvedIDs: string[] = [];
     const subtitle = input.resolvedSubtitle ?? "Resuelto (limpieza)";
+    const removedWorktreeByID = new Map<string, boolean>();
     for (const thread of matching) {
       const removedWorktree = thread.worktreeDirectory
         ? await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory)
         : false;
-      const updated = await store.mutateThread(thread.id, (current) =>
-        !statusSet.has(current.status) || (cutoff !== undefined && current.updatedAt > cutoff)
-          ? undefined
-          : {
-              ...current,
-              status: "resolved",
-              subtitle,
-              waitingReason: undefined,
-              worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
-              updatedAt: nowMs(),
-            },
-      );
-      if (updated) resolvedIDs.push(updated.id);
+      removedWorktreeByID.set(thread.id, removedWorktree);
     }
+    const resolved = await store.mutateThreads(
+      matching.map((thread) => thread.id),
+      (current) => {
+        const removedWorktree = removedWorktreeByID.get(current.id) ?? false;
+        if (!statusSet.has(current.status) || (cutoff !== undefined && current.updatedAt > cutoff)) {
+          return undefined;
+        }
+        return {
+          ...current,
+          status: "resolved",
+          subtitle,
+          waitingReason: undefined,
+          worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
+          updatedAt: nowMs(),
+        };
+      },
+    );
+    for (const updated of resolved) resolvedIDs.push(updated.id);
     if (resolvedIDs.length > 0) await finishCleanup(resolvedIDs, "threads_cleaned");
     return { affected: resolvedIDs.length, threadIDs: resolvedIDs };
   };

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
+import { acquireFileLock } from "./store-lock.ts";
 import type {
   ArtifactRecord,
   ContextItem,
@@ -188,6 +189,38 @@ async function renameWithRetry(src: string, dest: string): Promise<void> {
   }
 }
 
+/**
+ * Projects a thread to the lightweight field set consumed by Mission Control
+ * (workspace overview). It drops the heavy fields (`touchedFiles`, `usage`,
+ * `dependsOn`, `model`, `isolate`, escalation/verify counters, etc.) so the
+ * overview payload stays small even with thousands of threads. The returned
+ * object still satisfies `ThreadRecord`: all required fields are present and
+ * the omitted optional fields are simply absent.
+ */
+function projectWorkspaceThread(thread: ThreadRecord): ThreadRecord {
+  return {
+    id: thread.id,
+    projectID: thread.projectID,
+    sessionID: thread.sessionID,
+    title: thread.title,
+    goal: thread.goal,
+    status: thread.status,
+    subtitle: thread.subtitle,
+    ...(thread.waitingReason !== undefined ? { waitingReason: thread.waitingReason } : {}),
+    directory: thread.directory,
+    ...(thread.branch !== undefined ? { branch: thread.branch } : {}),
+    ...(thread.prUrl !== undefined ? { prUrl: thread.prUrl } : {}),
+    ...(thread.prNumber !== undefined ? { prNumber: thread.prNumber } : {}),
+    ...(thread.prInfo !== undefined ? { prInfo: thread.prInfo } : {}),
+    ...(thread.collisions !== undefined ? { collisions: thread.collisions } : {}),
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+    ...(thread.lastReportedSummary !== undefined
+      ? { lastReportedSummary: thread.lastReportedSummary }
+      : {}),
+  };
+}
+
 export class ProjectStore {
   readonly #filePath: string;
   readonly #chainKey: string;
@@ -264,30 +297,12 @@ export class ProjectStore {
       this.#softFlushTimer = undefined;
     }
     if (this.#pendingSoftThreads.size === 0) return;
-
-    const pending = new Map(this.#pendingSoftThreads);
-    this.#pendingSoftThreads.clear();
-    try {
-      await this.#mutateDurable(
-        (draft) => {
-          let changed = false;
-          for (const [threadID, thread] of pending) {
-            if (draft.threads[threadID] === undefined) continue;
-            draft.threads[threadID] = thread;
-            changed = true;
-          }
-          return changed;
-        },
-        (changed) => changed,
-      );
-    } catch (error) {
-      for (const [threadID, thread] of pending) {
-        if (!this.#pendingSoftThreads.has(threadID)) {
-          this.#pendingSoftThreads.set(threadID, thread);
-        }
-      }
-      throw error;
-    }
+    // The pending soft updates are drained and written inside #mutateDurable,
+    // so a background/timer flush is just an empty durable mutation.
+    await this.#mutateDurable(
+      () => false,
+      () => false,
+    );
   }
 
   async #readState(): Promise<IndexedState> {
@@ -428,7 +443,6 @@ export class ProjectStore {
   }
 
   async #mutate<T>(fn: (state: StoreFile) => T, shouldWrite?: (result: T) => boolean): Promise<T> {
-    await this.#flushPendingSoft();
     return this.#mutateDurable(fn, shouldWrite);
   }
 
@@ -437,45 +451,75 @@ export class ProjectStore {
     shouldWrite?: (result: T) => boolean,
   ): Promise<T> {
     const run = async (): Promise<T> => {
-      const currentIndexed = await this.#readBaseState();
-      const current = currentIndexed.state;
-      const draft: StoreFile = {
-        version: 1,
-        projects: { ...current.projects },
-        threads: { ...current.threads },
-      };
-      const result = fn(draft);
-      if (!shouldWrite || shouldWrite(result)) {
-        for (const [id, project] of Object.entries(draft.projects)) {
-          if (project !== current.projects[id]) {
-            draft.projects[id] = stripUndefinedJson(project);
-          }
-        }
-        for (const [id, thread] of Object.entries(draft.threads)) {
-          if (thread !== current.threads[id]) {
-            draft.threads[id] = stripUndefinedJson(thread);
+      const releaseLock = await acquireFileLock(this.#filePath);
+      let drainedSoft: Map<string, ThreadRecord> | undefined;
+      let softChanged = false;
+      try {
+        const currentIndexed = await this.#readBaseState();
+        const current = currentIndexed.state;
+        const draft: StoreFile = {
+          version: 1,
+          projects: { ...current.projects },
+          threads: { ...current.threads },
+        };
+
+        // Merge any pending soft updates into this durable write so a tool burst
+        // followed by a durable transition persists in a single write (not two).
+        if (this.#pendingSoftThreads.size > 0) {
+          drainedSoft = new Map(this.#pendingSoftThreads);
+          this.#pendingSoftThreads.clear();
+          for (const [threadID, thread] of drainedSoft) {
+            if (draft.threads[threadID] === undefined) continue;
+            draft.threads[threadID] = thread;
+            softChanged = true;
           }
         }
 
-        await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
-        const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-        await fs.writeFile(tmp, JSON.stringify(draft, null, 2), "utf8");
-        await renameWithRetry(tmp, this.#filePath);
-
-        const nextEpoch = (writeEpochByPath.get(this.#chainKey) ?? 0) + 1;
-        writeEpochByPath.set(this.#chainKey, nextEpoch);
-        try {
-          const stat = await statWithRetry(this.#filePath);
-          if ((writeEpochByPath.get(this.#chainKey) ?? 0) === nextEpoch) {
-            this.#setCache(buildIndexedState(draft), stat, nextEpoch);
+        const result = fn(draft);
+        if (softChanged || !shouldWrite || shouldWrite(result)) {
+          for (const [id, project] of Object.entries(draft.projects)) {
+            if (project !== current.projects[id]) {
+              draft.projects[id] = stripUndefinedJson(project);
+            }
           }
-        } catch {
-          if (this.#cachedEpoch <= nextEpoch) {
-            this.#invalidateCache();
+          for (const [id, thread] of Object.entries(draft.threads)) {
+            if (thread !== current.threads[id]) {
+              draft.threads[id] = stripUndefinedJson(thread);
+            }
+          }
+
+          await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
+          const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+          await fs.writeFile(tmp, JSON.stringify(draft, null, 2), "utf8");
+          await renameWithRetry(tmp, this.#filePath);
+
+          const nextEpoch = (writeEpochByPath.get(this.#chainKey) ?? 0) + 1;
+          writeEpochByPath.set(this.#chainKey, nextEpoch);
+          try {
+            const stat = await statWithRetry(this.#filePath);
+            if ((writeEpochByPath.get(this.#chainKey) ?? 0) === nextEpoch) {
+              this.#setCache(buildIndexedState(draft), stat, nextEpoch);
+            }
+          } catch {
+            if (this.#cachedEpoch <= nextEpoch) {
+              this.#invalidateCache();
+            }
           }
         }
+        return result;
+      } catch (error) {
+        // A failed write must not drop the soft updates it drained.
+        if (drainedSoft !== undefined) {
+          for (const [threadID, thread] of drainedSoft) {
+            if (!this.#pendingSoftThreads.has(threadID)) {
+              this.#pendingSoftThreads.set(threadID, thread);
+            }
+          }
+        }
+        throw error;
+      } finally {
+        await releaseLock();
       }
-      return result;
     };
 
     const prev = writeChainsByPath.get(this.#chainKey) ?? Promise.resolve();
@@ -553,6 +597,11 @@ export class ProjectStore {
     return indexed.sortedThreads.map((thread) => stripUndefinedJson(thread));
   }
 
+  async listWorkspaceThreads(): Promise<ThreadRecord[]> {
+    const indexed = await this.#readState();
+    return indexed.sortedThreads.map((thread) => projectWorkspaceThread(thread));
+  }
+
   async listThreads(projectID: string): Promise<ThreadRecord[]> {
     const indexed = await this.#readState();
     const threads = indexed.threadsByProjectID.get(projectID);
@@ -611,6 +660,30 @@ export class ProjectStore {
         return clean;
       },
       (result) => result !== undefined,
+    );
+  }
+
+  async mutateThreads(
+    threadIDs: readonly string[],
+    updater: (thread: ThreadRecord) => ThreadRecord | undefined,
+  ): Promise<ThreadRecord[]> {
+    if (threadIDs.length === 0) return [];
+    const idSet = new Set(threadIDs);
+    return this.#mutate(
+      (state) => {
+        const updated: ThreadRecord[] = [];
+        for (const id of idSet) {
+          const current = state.threads[id];
+          if (!current) continue;
+          const next = updater(stripUndefinedJson(current));
+          if (!next) continue;
+          const clean = stripUndefinedJson(next);
+          state.threads[id] = clean;
+          updated.push(clean);
+        }
+        return updated;
+      },
+      (updated) => updated.length > 0,
     );
   }
 

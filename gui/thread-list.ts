@@ -7,6 +7,7 @@ import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrLis
 import { parsePendingCrossProjectApprovals, renderCrossApprovalCard } from "./cross-approval-card";
 import { renderFormCard, renderPermissionCard } from "./thread-cards";
 import { renderSuggestionsSection } from "./suggested-threads";
+import { threadActionBusyKey } from "./thread-action-state";
 import type {
   ListDensity,
   ModelTier,
@@ -126,7 +127,6 @@ function renderThreadRow(
   isCompact: boolean,
   callbacks?: ThreadViewActions,
 ): UiNode {
-  const { Server } = app.services;
   const cachedTimeline = app.timelinesByThread.get(thread.id);
   const cachedPerms = cachedTimeline?.pendingPermissions ?? [];
   const threadPerms = mergePermissions(extractPendingPermissions(thread), cachedPerms);
@@ -161,6 +161,9 @@ function renderThreadRow(
   const isResolved = thread.status === "resolved";
   const isWorking = thread.status === "working";
   const canQuickResolve = thread.status === "idle" || thread.status === "ready_for_review";
+  const reopenBusy = app.pendingPermissionBusy.has(threadActionBusyKey(thread.id, "reopen"));
+  const stopBusy = app.pendingPermissionBusy.has(threadActionBusyKey(thread.id, "stop"));
+  const resolveBusy = app.pendingPermissionBusy.has(threadActionBusyKey(thread.id, "resolve"));
 
   const quickActionButton = isResolved
     ? ui.box({ revealOnHover: true, shrink: false }, [
@@ -170,14 +173,10 @@ function renderThreadRow(
           size: "small",
           variant: "ghost",
           label: `Reabrir ${thread.title}`,
-          help: "Reabrir hilo",
-          onPress: view.Handler(async () => {
-            await Server.RpcAsync("projects", "setThreadStatus", {
-              threadID: thread.id,
-              status: "idle",
-              subtitle: "Reabierto",
-            });
-            app.refreshAll(sessionId);
+          help: reopenBusy ? "Reabriendo..." : "Reabrir hilo",
+          disabled: reopenBusy,
+          onPress: view.Handler(() => {
+            callbacks?.onReopenThread?.(thread.id, sessionId);
           }),
         }),
       ])
@@ -189,12 +188,10 @@ function renderThreadRow(
             size: "small",
             variant: "ghost",
             label: `Parar ${thread.title}`,
-            help: "Parar hilo",
-            onPress: view.Handler(async () => {
-              await Server.RpcAsync("projects", "stopThread", {
-                threadID: thread.id,
-              });
-              app.refreshAll(sessionId);
+            help: stopBusy ? "Parando..." : "Parar hilo",
+            disabled: stopBusy,
+            onPress: view.Handler(() => {
+              callbacks?.onStopThread?.(thread.id, sessionId);
             }),
           }),
         ])
@@ -206,14 +203,10 @@ function renderThreadRow(
               size: "small",
               variant: "ghost",
               label: `Resolver ${thread.title}`,
-              help: "Marcar como resuelto",
-              onPress: view.Handler(async () => {
-                await Server.RpcAsync("projects", "setThreadStatus", {
-                  threadID: thread.id,
-                  status: "resolved",
-                  subtitle: "Resuelto",
-                });
-                app.refreshAll(sessionId);
+              help: resolveBusy ? "Resolviendo..." : "Marcar como resuelto",
+              disabled: resolveBusy,
+              onPress: view.Handler(() => {
+                callbacks?.onResolveThread?.(thread.id, sessionId);
               }),
             }),
           ])

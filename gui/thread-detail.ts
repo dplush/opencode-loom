@@ -5,6 +5,7 @@ import { renderThreadChangesView } from "./thread-changes";
 import { emptyTimelineState, formatCountdown, formatDayTimeHeader, formatElapsedTime, formatPrBadgeText, formatQueuedLabel, formatRelativeTime, formatShortModelName, formatSnoozedUntilLabel, getPrPillFill, getPrStatusColor, getPrStatusTone, statusIcon } from "./format";
 import { formatModelRef } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
+import { threadActionBusyKey } from "./thread-action-state";
 import type {
   ProjectSnapshot,
   ProjectsApp,
@@ -20,9 +21,11 @@ export function renderThreadDetail(
   sessionId: string,
   callbacks?: ThreadViewActions,
 ): UiNode {
-  const { Server, Models, Menu, Links, Diff, System, Toast } = app.services;
+  const { Models, Menu, Links, Diff, System, Toast } = app.services;
   const { replyEditor } = app.editors;
   const onRefreshPrStatus = callbacks?.onRefreshPrStatus ?? app.onRefreshPrStatus;
+  const isThreadActionBusy = (action: "stop" | "resolve" | "reopen" | "snooze" | "unsnooze"): boolean =>
+    app.pendingPermissionBusy.has(threadActionBusyKey(thread.id, action));
 
   const timeline = app.timelinesByThread.get(thread.id) ?? emptyTimelineState();
   const combinedPermissions = mergePermissions(
@@ -174,7 +177,7 @@ export function renderThreadDetail(
       }
     }
   } else {
-    if (timeline.loading && !timeline.loaded) {
+    if (timeline.loading) {
       timelineNodes.push(
         ui.row({ w: "full", align: "center", gap: 8, py: 6 }, [
           ui.loader({ size: 12 }),
@@ -183,7 +186,58 @@ export function renderThreadDetail(
       );
     }
 
-    if (thread.lastReportedSummary) {
+    if (timeline.error && !timeline.loading) {
+      timelineNodes.push(
+        ui.frame(
+          {
+            key: `timeline-error-${thread.id}`,
+            direction: "col",
+            w: "full",
+            px: 10,
+            py: 8,
+            gap: 6,
+            radius: 8,
+            fill: "status-danger-bg",
+            border: "border-weak",
+            borderWidth: 1,
+          },
+          [
+            ui.row({ align: "center", gap: 6 }, [
+              ui.icon("circle-exclamation", { size: 12, tone: "danger", shrink: false }),
+              ui.text("No se pudo cargar la conversación", {
+                size: 12,
+                weight: "semibold",
+                color: "status-danger-strong",
+                grow: 1,
+                shrink: true,
+                minW: 0,
+              }),
+            ]),
+            ui.text(timeline.error, {
+              size: 11,
+              color: "text-weak",
+              wrap: true,
+              selectable: true,
+            }),
+            ui.row({ align: "center", gap: 6 }, [
+              ui.button({
+                key: `timeline-retry-${thread.id}`,
+                text: "Reintentar",
+                icon: "refresh",
+                size: "small",
+                variant: "outline",
+                onPress: view.Handler(() => callbacks?.onRetryTimeline?.(thread.id)),
+              }),
+            ]),
+          ],
+        ),
+      );
+    }
+
+    if (timeline.error) {
+      // The error card above (or the loader while retrying) replaces the goal
+      // fallback so a failed load never looks like an empty conversation.
+    } else if (thread.lastReportedSummary) {
       timelineNodes.push(
         ui.frame(
           {
@@ -251,7 +305,7 @@ export function renderThreadDetail(
     );
   }
 
-  if (timeline.sessionMissing) {
+  if (timeline.sessionMissing && !timeline.error) {
     timelineNodes.push(
       ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
         ui.icon("info", { size: 11, color: "icon-weaker" }),
@@ -327,7 +381,13 @@ export function renderThreadDetail(
           variant: "ghost",
           label: "Opciones del hilo",
           help: "Opciones del hilo",
-          disabled: busyDeleting,
+          disabled:
+            busyDeleting ||
+            isThreadActionBusy("stop") ||
+            isThreadActionBusy("resolve") ||
+            isThreadActionBusy("reopen") ||
+            isThreadActionBusy("snooze") ||
+            isThreadActionBusy("unsnooze"),
           menuTrigger: true,
           onPress: view.Handler(async () => {
             const items: MenuEntry[] = [
@@ -416,43 +476,19 @@ export function renderThreadDetail(
                 onRefreshPrStatus(snap.project.id, thread.id, sessionId);
               }
             } else if (picked === "stop") {
-              await Server.RpcAsync("projects", "stopThread", { threadID: thread.id });
-              app.refreshAll(sessionId);
+              callbacks?.onStopThread?.(thread.id, sessionId);
             } else if (picked === "resolve") {
-              await Server.RpcAsync("projects", "setThreadStatus", {
-                threadID: thread.id,
-                status: "resolved",
-                subtitle: "Resuelto",
-              });
-              app.refreshAll(sessionId);
+              callbacks?.onResolveThread?.(thread.id, sessionId);
             } else if (picked === "reopen") {
-              await Server.RpcAsync("projects", "setThreadStatus", {
-                threadID: thread.id,
-                status: "idle",
-                subtitle: "Reabierto",
-              });
-              app.refreshAll(sessionId);
+              callbacks?.onReopenThread?.(thread.id, sessionId);
             } else if (picked === "snooze-30" || picked === "snooze-120" || picked === "snooze-720") {
               const minutes = picked === "snooze-30" ? 30 : picked === "snooze-120" ? 120 : 720;
-              if (callbacks?.onSnoozeForMinutes) {
-                callbacks.onSnoozeForMinutes(thread.id, minutes);
-              } else {
-                await Server.RpcAsync("projects", "snoozeThread", {
-                  threadID: thread.id,
-                  durationMinutes: minutes,
-                });
-                app.refreshAll(sessionId);
-              }
+              callbacks?.onSnoozeForMinutes?.(thread.id, minutes);
             } else if (picked === "unsnooze") {
               if (callbacks?.onUnsnoozeById) {
                 callbacks.onUnsnoozeById(thread.id);
-              } else if (callbacks?.onUnsnoozeThread) {
-                callbacks.onUnsnoozeThread(thread, sessionId);
               } else {
-                await Server.RpcAsync("projects", "unsnoozeThread", {
-                  threadID: thread.id,
-                });
-                app.refreshAll(sessionId);
+                callbacks?.onUnsnoozeThread?.(thread, sessionId);
               }
             } else if (picked === "delete") {
               app.handleDeleteThread(thread, sessionId);
@@ -611,21 +647,16 @@ export function renderThreadDetail(
                           ]),
                         ]),
                         ui.button({
-                          text: "Despertar ahora",
+                          text: isThreadActionBusy("unsnooze") ? "Despertando..." : "Despertar ahora",
                           size: "small",
                           variant: "outline",
+                          disabled: isThreadActionBusy("unsnooze"),
+                          loading: isThreadActionBusy("unsnooze"),
                           onPress: view.Handler(() => {
                             if (callbacks?.onUnsnoozeById) {
                               callbacks.onUnsnoozeById(thread.id);
-                            } else if (callbacks?.onUnsnoozeThread) {
-                              callbacks.onUnsnoozeThread(thread, sessionId);
                             } else {
-                              task.spawn(async () => {
-                                await Server.RpcAsync("projects", "unsnoozeThread", {
-                                  threadID: thread.id,
-                                });
-                                app.refreshAll(sessionId);
-                              });
+                              callbacks?.onUnsnoozeThread?.(thread, sessionId);
                             }
                           }),
                         }),
@@ -788,24 +819,21 @@ export function renderThreadDetail(
           ...(showStopAction
             ? [
                 ui.button({
-                  text: "Parar",
+                  text: isThreadActionBusy("stop") ? "Parando..." : "Parar",
                   icon: "stop",
                   size: "small",
                   variant: "outline",
+                  disabled: isThreadActionBusy("stop"),
+                  loading: isThreadActionBusy("stop"),
                   help: "Detener ejecución del hilo",
                   onPress: view.Handler(() => {
-                    task.spawn(async () => {
-                      await Server.RpcAsync("projects", "stopThread", {
-                        threadID: thread.id,
-                      });
-                      app.refreshAll(sessionId);
-                    });
+                    callbacks?.onStopThread?.(thread.id, sessionId);
                   }),
                 }),
               ]
             : [
                 ui.button({
-                  text: sendingReply ? "..." : "Enviar",
+                  text: "Enviar",
                   icon: "arrow-up",
                   size: "small",
                   variant: "primary",

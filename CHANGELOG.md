@@ -2,7 +2,7 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
-## [Unreleased]
+## [0.13.0] - 2026-12-27
 
 ### Fixed
 - **Paths on macOS:** projects, threads, queues and artifacts compare paths as the disk does (symlinks, letter case, Unicode form). Threads opened through another spelling of the same folder no longer stay in `working` forever.

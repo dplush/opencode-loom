@@ -144,7 +144,7 @@ The companion talks only to the existing `ProjectsRpc` contract (`listProjects`,
 
 ## Development
 
-Requires **Node.js 22.6+** (CI tests Node 22 and 24 on Ubuntu and Windows), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
+Requires **Node.js 22.6+** (CI tests Node 22 and 24 on Ubuntu, Windows, and macOS), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
 
 ```sh
 git clone https://github.com/rechedev9/opencode-loom.git

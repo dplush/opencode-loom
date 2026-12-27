@@ -22,9 +22,24 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function readLockDescriptor(lockPath: string): Promise<LockDescriptor | undefined> {
+const UNREADABLE_LOCK_GRACE_MS = 2_000;
+
+interface LockSnapshot {
+  readonly raw: string;
+  readonly mtimeMs: number;
+}
+
+async function readLockSnapshot(lockPath: string): Promise<LockSnapshot | undefined> {
   try {
-    const raw = await fs.readFile(lockPath, "utf8");
+    const [raw, stat] = await Promise.all([fs.readFile(lockPath, "utf8"), fs.stat(lockPath)]);
+    return { raw, mtimeMs: stat.mtimeMs };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLockDescriptor(raw: string): LockDescriptor | undefined {
+  try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const pid = Reflect.get(parsed, "pid");
@@ -51,11 +66,27 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-async function isStaleLock(lockPath: string, nowMs: number): Promise<boolean> {
-  const descriptor = await readLockDescriptor(lockPath);
-  if (descriptor === undefined) return true;
-  if (nowMs - descriptor.createdAt > LOCK_TTL_MS) return true;
-  return !isPidAlive(descriptor.pid);
+/**
+ * Returns the snapshot of a lock judged stale, or undefined when the lock is live or
+ * already gone. A lock whose content cannot be parsed is only stale once it is older
+ * than `UNREADABLE_LOCK_GRACE_MS`: the owner creates the file with `O_EXCL` and writes
+ * its descriptor right after, so a fresh empty lock belongs to a live writer.
+ */
+async function findStaleLock(lockPath: string, nowMs: number): Promise<LockSnapshot | undefined> {
+  const snapshot = await readLockSnapshot(lockPath);
+  if (snapshot === undefined) return undefined;
+  const descriptor = parseLockDescriptor(snapshot.raw);
+  if (descriptor === undefined) {
+    return nowMs - snapshot.mtimeMs > UNREADABLE_LOCK_GRACE_MS ? snapshot : undefined;
+  }
+  if (nowMs - descriptor.createdAt > LOCK_TTL_MS) return snapshot;
+  return isPidAlive(descriptor.pid) ? undefined : snapshot;
+}
+
+async function removeLockIfUnchanged(lockPath: string, stale: LockSnapshot): Promise<void> {
+  const current = await readLockSnapshot(lockPath);
+  if (current === undefined || current.raw !== stale.raw || current.mtimeMs !== stale.mtimeMs) return;
+  await fs.rm(lockPath, { force: true }).catch(() => undefined);
 }
 
 /**
@@ -83,9 +114,12 @@ export async function acquireFileLock(filePath: string): Promise<() => Promise<v
         await fs.rm(lockPath, { force: true }).catch(() => undefined);
       };
     } catch (error) {
-      if (errorCode(error) === "EEXIST" && (await isStaleLock(lockPath, Date.now()))) {
-        await fs.rm(lockPath, { force: true }).catch(() => undefined);
-        continue;
+      if (errorCode(error) === "EEXIST") {
+        const stale = await findStaleLock(lockPath, Date.now());
+        if (stale) {
+          await removeLockIfUnchanged(lockPath, stale);
+          continue;
+        }
       }
       if (Date.now() >= deadline) {
         return async () => undefined;

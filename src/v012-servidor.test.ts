@@ -255,6 +255,29 @@ test("v0.12 I4: un lock huérfano (pid muerto o antiguo) se rompe y se libera al
   });
 });
 
+test("v0.12 I4: un lock recién creado y aún vacío pertenece a un escritor vivo y no se rompe", async () => {
+  await withTempDir("opencode-projects-v012-lock-fresh-", async (dir) => {
+    const filePath = path.join(dir, "state.json");
+    const lockPath = `${filePath}.lock`;
+    await fs.writeFile(lockPath, "", "utf8");
+
+    let acquired = false;
+    const pending = acquireFileLock(filePath).then((release) => {
+      acquired = true;
+      return release;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(acquired, false, "a fresh empty lock must not be treated as orphaned");
+    assert.equal(await fs.readFile(lockPath, "utf8"), "");
+
+    await fs.rm(lockPath, { force: true });
+    const release = await pending;
+    assert.equal(acquired, true);
+    await release();
+    await assert.rejects(fs.access(lockPath));
+  });
+});
+
 test("v0.12 I4: dos procesos escribiendo state.json no pierden ninguna escritura", async () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const storePath = path.join(repoRoot, "src", "store.ts");

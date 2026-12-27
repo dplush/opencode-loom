@@ -513,6 +513,7 @@ test("[v0.12] execution.failed lee data.error, no escala en 402 y persiste el mo
       assert.match(String(thread.waitingReason), /sin saldo/i);
       assert.equal(harness.switchedModels.length, 0);
       assert.equal(harness.prompts.length, 0, "no re-prompt on payment failure");
+      await waitForCondition(async () => harness.synthetics.some((s) => s.sessionID === "ses_coord_1"));
       const notice = harness.synthetics.find((s) => s.sessionID === "ses_coord_1");
       assert.ok(notice, "coordinator must be notified with the real reason");
       assert.match(notice.text, /402/);
@@ -621,6 +622,7 @@ test("[v0.12] reconciliación: sesión ausente deja waiting_on_you, notifica y d
       assert.equal(gone.status, "waiting_on_you");
       assert.match(String(gone.waitingReason), /Sesión no encontrada/);
 
+      await waitForCondition(async () => harness.synthetics.some((s) => s.sessionID === "ses_coord_1"));
       const notice = harness.synthetics.find((s) => s.sessionID === "ses_coord_1");
       assert.ok(notice, "coordinator must be notified about the missing session");
 

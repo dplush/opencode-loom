@@ -2,6 +2,33 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.12.0] - 2026-12-27
+
+### Added
+- **Real provider errors:** failed executions read the provider error and classify it (free-tier limit, 402 without credit, quota or rate limit, budget). The thread's waiting reason and the coordinator notice state the cause in Spanish, and `ThreadRecord.lastError` keeps it. Quota and credit errors no longer escalate the tier.
+- **Cross-process state lock:** `state.json` writes take a `<state>.lock` (O_EXCL, orphan detection by pid and age, re-read and merge), so two OpenCode processes no longer lose writes.
+- **Project instructions limit:** 16,000 characters, enforced in `createProject`, `updateProject` and session adoption, with a counter in Settings and New project.
+- **`project_memory_read`:** reads full memory entries; the injected context keeps a 160-character summary per entry.
+
+### Changed
+- **Coordinator cost:** workers no longer receive the coordinator-only tools (about 1,960 tokens less per call); the coordinator prompt shrank by about 440 tokens; memory entries that repeat the instructions are skipped; active-thread lines drop session IDs and volatile subtitles of working threads.
+- **Coordinator wake-ups:** idle threads without a PR or question no longer wake the coordinator; urgency detection uses word boundaries; `notifications: "off"` is honoured on the server; non-urgent notices batch in a 12 s window and flush when the coordinator goes idle.
+- **Server performance:** PR polling skips unchanged writes; pending soft updates merge into the next durable write; batch thread mutations; the workspace overview uses a light projection.
+- **GUI performance:** the Overview panel and thread view render per region; streaming deltas coalesce per frame and only repaint the streaming block; granular signals; timelines diff their payload and only the open thread reloads; `refreshAll` is coalesced.
+- **Full delete and pause:** deleting a project stops its threads and removes its automations and Loom worktrees; pausing interrupts running threads and blocks messages and automations until resumed.
+- **Startup reconcile:** a working thread whose session no longer exists moves to `waiting_on_you`, notifies the coordinator and drains the queue.
+- **UX:** timeline load errors show with a Retry button; RPC failures share one policy (toast, busy state, double-submit guard); destructive actions ask for confirmation; Settings toggles save immediately and unsaved text edits are flagged; desktop notifications are muted only for the project you are looking at.
+
+### Security
+- `project_workspace_overview` and `project_read_thread` are coordinator-only, and `project_read_thread` stays within the project unless the target allows external access.
+- `/btw` and `/fork` apply the coordinator role check.
+- Worker-written subtitles, summaries, memory and notices reach the coordinator wrapped as `<worker-data>` rather than as instructions.
+- Changing `verifyCommand` over RPC stays pending until the user confirms it.
+- Secret redaction is case-insensitive and covers more key names.
+
+### Tests
+- Wall-clock thresholds removed from flaky tests; deterministic timers; end-to-end coverage for suggestions, PR refresh and CI auto-fix, and cross-project error paths. Mutation testing covers 12 modules. Test files are excluded from the published package.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

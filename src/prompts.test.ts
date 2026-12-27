@@ -98,12 +98,13 @@ test("buildCoordinatorContextBlock incluye goal, instrucciones, memoria, context
   assert.match(block, /## Active Threads/);
   assert.match(
     block,
-    /^- \[ready_for_review\] Revisar exportación de tiempos \(threadID: thr_1, sessionID: ses_worker_1 \| branch: thread\/export-times \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/767\) — PR lista para revisión$/m,
+    /^- \[ready_for_review\] Revisar exportación de tiempos \(threadID: thr_1 \| branch: thread\/export-times \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/767\) — PR lista para revisión$/m,
   );
   assert.match(
     block,
-    /^- \[working\] Actualizar documentación \(threadID: thr_2, sessionID: ses_worker_2 \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/768\) — Escribiendo guía$/m,
+    /^- \[working\] Actualizar documentación \(threadID: thr_2 \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/768\)$/m,
   );
+  assert.doesNotMatch(block, /sessionID:/);
 });
 
 test("buildCoordinatorContextBlock corta a un máximo de 30 hilos", () => {

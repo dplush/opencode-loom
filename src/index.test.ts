@@ -569,7 +569,9 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
       let updatedBetaStale = await store.getThread("thr_beta_stale");
       while (
         Date.now() < deadline &&
-        (updatedAlphaThread?.status !== "idle" || updatedBetaStale?.status !== "resolved")
+        (updatedAlphaThread?.status !== "idle" ||
+          updatedBetaStale?.status !== "resolved" ||
+          alpha.synthetics.length < 1)
       ) {
         await new Promise((resolve) => setTimeout(resolve, 20));
         updatedAlphaThread = await store.getThread("thr_alpha_live");

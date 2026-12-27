@@ -8,6 +8,7 @@ import {
 } from "./server-helpers.ts";
 import { classifyProviderError, isTierEscalationBlockingKind } from "./errors.ts";
 import { extractSessionTokenUsage } from "./server-timeline.ts";
+import { shouldRunVerifyCommand } from "./v012-verify-command.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ThreadRuntimeState } from "./thread-runtime.ts";
 import type { ProjectRecord, ThreadRecord, ThreadStatus, TokenCostSummary } from "./types.ts";
@@ -241,7 +242,10 @@ export function createEventHandler(deps: EventHandlerDeps) {
       const verifyCommand = project?.verifyCommand?.trim();
       let verificationPassed = false;
 
-      if (project && verifyCommand && (freshBeforeVerify.touchedFiles?.length ?? 0) > 0) {
+      // F6: only auto-run verifyCommand when it has been user-approved. A
+      // command changed via updateProject (RPC/tool) stays pending until the
+      // user confirms it, and must not execute automatically.
+      if (project && verifyCommand && shouldRunVerifyCommand(project) && (freshBeforeVerify.touchedFiles?.length ?? 0) > 0) {
         verifyInFlight.add(freshBeforeVerify.id);
         try {
           const timeoutMs =

@@ -1,4 +1,5 @@
 import { formatSharedMemoryLines } from "./memory-context.ts";
+import { quoteWorkerData } from "./security.ts";
 import type { ProjectRecord, ThreadRecord } from "./types.ts";
 
 export const COORDINATOR_AGENT_ID = "project-coordinator";
@@ -51,7 +52,7 @@ function formatThreadContextLine(thread: ThreadRecord): string {
     rawSubtitle.length > CONTEXT_SUBTITLE_MAX_CHARS
       ? `${rawSubtitle.slice(0, CONTEXT_SUBTITLE_MAX_CHARS - 1)}…`
       : rawSubtitle;
-  const subtitleTag = subtitle ? ` — ${subtitle}` : "";
+  const subtitleTag = subtitle ? ` — ${quoteWorkerData(subtitle)}` : "";
   return `- [${thread.status}] ${thread.title} (threadID: ${thread.id}${branchTag}${prTag}${collisionTag})${subtitleTag}`;
 }
 

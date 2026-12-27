@@ -1261,26 +1261,19 @@ test("7. Comandos /btw y /fork crean hilos nuevos en el proyecto actual y valida
       assert.equal(btwThread.goal, "revisa cobertura de tests");
       assert.equal(btwThread.status, "working");
 
-      // /fork from worker thread carries source goal, summary, recent messages, model and extra instruction.
+      // /fork from a worker session is rejected by the role gate (F3): no new thread.
+      const beforeWorkerFork = await store.listThreads("proj_cmd");
       await harness.callCommand("fork", "ses_worker_cmd", "/fork probar mutex async");
-      const threadsAfterFork = await store.listThreads("proj_cmd");
-      assert.equal(threadsAfterFork.length, 3);
-      const forkedThread = threadsAfterFork.find(
-        (t) => t.id !== "thr_src_cmd" && t.id !== btwThread.id,
+      assert.equal((await store.listThreads("proj_cmd")).length, beforeWorkerFork.length);
+      assert.match(
+        harness.synthetics[harness.synthetics.length - 1].text,
+        /Coordinador/,
       );
-      assert.ok(forkedThread);
-      assert.equal(forkedThread.title, "Fork: probar mutex async");
-      assert.equal(forkedThread.model, "anthropic/claude-sonnet-4#high");
-      assert.match(forkedThread.goal, /Forked from thread "Investigar cache"/);
-      assert.match(forkedThread.goal, /Analizar invalidación de cache/);
-      assert.match(forkedThread.goal, /Detectado race condition en flush\(\)/);
-      assert.match(forkedThread.goal, /Encontré un lock faltante en flush\(\)\./);
-      assert.match(forkedThread.goal, /probar mutex async/);
 
       // /fork from coordinator without extra instruction uses project name for title.
       await harness.callCommand("fork", "ses_coord_cmd", "/fork");
       const threadsAfterCoordFork = await store.listThreads("proj_cmd");
-      assert.equal(threadsAfterCoordFork.length, 4);
+      assert.equal(threadsAfterCoordFork.length, beforeWorkerFork.length + 1);
       const coordFork = threadsAfterCoordFork.find((t) => t.title === "Fork: Gamma");
       assert.ok(coordFork);
       assert.match(coordFork.goal, /Forked from coordinator session of project "Gamma"/);

@@ -2030,7 +2030,7 @@ test("[v012][notify] createCoordinatorNotifier: cooldown, clearThread, filtros y
     assert.equal(await notifier.notifyCoordinator(project, live, "Avance normal"), true);
     assert.equal(harness.synthetics.length, 1);
     assert.match(harness.synthetics[0]?.text ?? "", /Avance normal/);
-    assert.ok((harness.synthetics[0]?.text ?? "").endsWith("Avance normal"));
+    assert.match(harness.synthetics[0]?.text ?? "", /<worker-data>Avance normal<\/worker-data>$/);
     assert.equal((harness.synthetics[0]?.text ?? "").endsWith("\n"), false);
 
     // Details are redacted and included for immediate notices.

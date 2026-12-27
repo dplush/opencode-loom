@@ -247,6 +247,7 @@ export interface ProjectRecord {
   readonly threadStartMode?: ThreadStartMode;
   readonly suggestedThreads?: readonly SuggestedThread[];
   readonly setupRecommendations?: readonly SetupRecommendation[];
+  readonly verifyCommandPendingConfirmation?: boolean;
 }
 
 export interface ProjectSummary {

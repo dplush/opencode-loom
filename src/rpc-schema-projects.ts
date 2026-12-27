@@ -140,6 +140,32 @@ export const projectMethodSchemas = defineSchema({
       additionalProperties: false,
     },
   },
+  confirmVerifyCommand: {
+    input: {
+      type: "object",
+      properties: {
+        projectID: { type: "string" },
+      },
+      required: ["projectID"],
+      additionalProperties: false,
+    },
+    output: {
+      type: "object",
+      properties: {
+        snapshot: anyObjectSchema,
+      },
+      required: ["snapshot"],
+      additionalProperties: false,
+    },
+    errors: {
+      not_found: {
+        type: "object",
+        properties: { projectID: { type: "string" } },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+    },
+  },
   writeMemory: {
     input: {
       type: "object",

@@ -90,15 +90,15 @@ test("buildCoordinatorContextBlock incluye goal, instrucciones, memoria, context
   assert.match(block, /^Goal: Coordinar PRs e issues$/m);
   assert.match(block, /## Project Instructions\nUsa worktrees para cambios de código\./);
   assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-  assert.match(block, /- \*\*max-threads\*\*: Ejecutar como máximo 4 hilos a la vez/);
-  assert.match(block, /- \*\*pitfall\*\*: No usar casts inseguros/);
+  assert.match(block, /- \*\*<worker-data>max-threads<\/worker-data>\*\*: <worker-data>Ejecutar como máximo 4 hilos a la vez/);
+  assert.match(block, /- \*\*<worker-data>pitfall<\/worker-data>\*\*: <worker-data>No usar casts inseguros/);
   assert.match(block, /## Linked Context/);
   assert.match(block, /- \[repo\] Repositorio principal: C:\\repos\\cliphub/);
   assert.match(block, /- \[url\] Guía de estilo: https:\/\/example\.com\/style/);
   assert.match(block, /## Active Threads/);
   assert.match(
     block,
-    /^- \[ready_for_review\] Revisar exportación de tiempos \(threadID: thr_1 \| branch: thread\/export-times \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/767\) — PR lista para revisión$/m,
+    /^- \[ready_for_review\] Revisar exportación de tiempos \(threadID: thr_1 \| branch: thread\/export-times \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/767\) — <worker-data>PR lista para revisión<\/worker-data>$/m,
   );
   assert.match(
     block,
@@ -175,7 +175,7 @@ test("buildWorkerContextBlock prefiere worktreeDirectory e incluye instrucciones
   assert.match(block, /^Project goal: Coordinar PRs e issues$/m);
   assert.match(block, /## Project Instructions\nUsa worktrees para cambios de código\./);
   assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-  assert.match(block, /- \*\*max-threads\*\*: Ejecutar como máximo 4 hilos a la vez/);
+  assert.match(block, /- \*\*<worker-data>max-threads<\/worker-data>\*\*: <worker-data>Ejecutar como máximo 4 hilos a la vez/);
   assert.match(block, /## Project Context Files & Links/);
   assert.match(block, /- \[repo\] Repositorio principal: C:\\repos\\cliphub/);
 

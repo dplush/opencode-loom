@@ -27,7 +27,7 @@ import { fetchPrInfo } from "./pr-watcher.ts";
 import { findFileCollision, isSnoozeExpired, normalizeRepoFilePath } from "./queue.ts";
 import { registerProjectsRpc } from "./rpc-handlers.ts";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
-import { CrossProjectLoopGuard } from "./security.ts";
+import { CrossProjectLoopGuard, isCoordinatorSession } from "./security.ts";
 import {
   extractPrUrlFromGhCommandOutput,
   isGhPrDetectionCommand,
@@ -344,6 +344,10 @@ export async function setupProjectsPlugin(
           const rawText = invocation.prompt.text.trim().replace(/^\/btw\b\s*/i, "").trim();
           const project = await store.findProjectBySession(invocation.sessionID);
           if (!project) return sendSyntheticNotice(invocation.sessionID, "/btw", "Current session does not belong to an OpenCode Project.");
+          // F3: only the project coordinator may launch parallel threads.
+          if (!isCoordinatorSession(project, invocation.sessionID)) {
+            return sendSyntheticNotice(invocation.sessionID, "/btw", "Solo el Coordinador del proyecto puede lanzar hilos en paralelo con /btw.");
+          }
           if (!rawText) return sendSyntheticNotice(invocation.sessionID, "/btw", "Usage: /btw <task or question to run in a parallel thread>");
           const title = (rawText.split(/\r?\n/)[0] ?? "").slice(0, 48).trim() || "Parallel task";
           await spawnThread({ projectID: project.id, title, prompt: rawText });
@@ -356,6 +360,10 @@ export async function setupProjectsPlugin(
           const extraInstruction = invocation.prompt.text.trim().replace(/^\/fork\b\s*/i, "").trim();
           const project = await store.findProjectBySession(invocation.sessionID);
           if (!project) return sendSyntheticNotice(invocation.sessionID, "/fork", "Current session does not belong to an OpenCode Project.");
+          // F3: only the project coordinator may fork threads.
+          if (!isCoordinatorSession(project, invocation.sessionID)) {
+            return sendSyntheticNotice(invocation.sessionID, "/fork", "Solo el Coordinador del proyecto puede bifurcar hilos con /fork.");
+          }
           const sourceThread = await store.findThreadBySession(invocation.sessionID);
           const recentMessages = extractTimelineAndTodos(
             await ctx.session.context({ sessionID: invocation.sessionID }).catch(() => []),

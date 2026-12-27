@@ -347,16 +347,14 @@ test("v0.12 Top 1: pruneSessionTools quita tools coordinator-only a workers y to
 
   const workerTools: Record<string, unknown> = { ...baseTools };
   const workerResult = pruneSessionTools(workerTools, "worker");
-  assert.equal(workerResult.removed.length, 11);
+  assert.equal(workerResult.removed.length, 13);
   assert.ok(workerResult.removedChars > 0);
   assert.deepEqual(Object.keys(workerTools).sort(), [
     "project_ask_decision",
     "project_memory_read",
     "project_memory_write",
-    "project_read_thread",
     "project_report_status",
     "project_save_artifact",
-    "project_workspace_overview",
   ]);
 
   const coordinatorTools: Record<string, unknown> = { ...baseTools };
@@ -394,7 +392,7 @@ test("v0.12 Top 1: el hook context poda event.tools por rol y mide el ahorro rea
         tools: workerTools,
       });
       assert.match(workerContext, /# Project: Alpha/);
-      assert.equal(Object.keys(workerTools).length, 7);
+      assert.equal(Object.keys(workerTools).length, 5);
       assert.equal(Object.hasOwn(workerTools, "project_spawn_thread"), false);
       assert.equal(Object.hasOwn(workerTools, "project_propose_setup"), false);
       assert.equal(Object.hasOwn(workerTools, "project_memory_read"), true);
@@ -415,7 +413,7 @@ test("v0.12 Top 1: el hook context poda event.tools por rol y mide el ahorro rea
       // Measure savings over the real registered schemas.
       const measuredWorker = pruneSessionTools(harness.freshToolSchemas(), "worker");
       const measuredCoordinator = pruneSessionTools(harness.freshToolSchemas(), "coordinator");
-      assert.equal(measuredWorker.removed.length, 11);
+      assert.equal(measuredWorker.removed.length, 13);
       assert.ok(measuredWorker.removedChars > 7000, `worker schema savings too small: ${measuredWorker.removedChars}`);
       assert.ok(measuredCoordinator.removedChars > 900, `coordinator schema savings too small: ${measuredCoordinator.removedChars}`);
 
@@ -720,13 +718,14 @@ test("v0.12 Top 4: memoria acotada a 160 chars en contexto, dedupe contra instru
     buildWorkerContextBlock(project, threads[0] ?? makeThread()),
   ]) {
     assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-    assert.match(block, /\*\*short-entry\*\*: Preferir commits pequeños/);
+    assert.match(block, /\*\*<worker-data>short-entry<\/worker-data>\*\*: <worker-data>Preferir commits pequeños/);
     assert.doesNotMatch(block, /dup-instructions/, "entries duplicating instructions are not injected");
     assert.doesNotMatch(block, /FIN/, "full long entry must not be injected");
     assert.match(block, /project_memory_read/);
-    const memoryLine = block.split("\n").find((line) => line.startsWith("- **long-entry**: "));
+    const memoryPrefix = "- **<worker-data>long-entry</worker-data>**: <worker-data>";
+    const memoryLine = block.split("\n").find((line) => line.startsWith(memoryPrefix));
     assert.ok(memoryLine);
-    const rendered = memoryLine.slice("- **long-entry**: ".length);
+    const rendered = memoryLine.slice(memoryPrefix.length).replace(/<\/worker-data>$/, "");
     assert.ok(
       rendered.length <= CONTEXT_MEMORY_ENTRY_MAX_CHARS,
       `rendered memory entry too long: ${rendered.length}`,
@@ -809,8 +808,9 @@ test("v0.12 Top 5: contexto de hilos compacto (sin sessionID, estable en working
   const reviewLine = blockA.split("\n").find((line) => line.includes("threadID: thr_b"));
   assert.ok(reviewLine);
   const subtitle = reviewLine.slice(reviewLine.indexOf(" — ") + 3);
-  assert.ok(subtitle.length <= 80, `subtitle too long: ${subtitle.length}`);
-  assert.equal(subtitle.endsWith("…"), true);
+  const unwrappedSubtitle = subtitle.replace(/^<worker-data>/, "").replace(/<\/worker-data>$/, "");
+  assert.ok(unwrappedSubtitle.length <= 80, `subtitle too long: ${unwrappedSubtitle.length}`);
+  assert.equal(unwrappedSubtitle.endsWith("…"), true);
   assert.match(reviewLine, /threadID: thr_b/);
   assert.match(blockA, /Esperando decisión/);
 

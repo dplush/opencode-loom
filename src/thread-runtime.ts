@@ -1,6 +1,7 @@
 import { hasDependencyCycle } from "./fsm.ts";
 import { buildWorkerContextBlock } from "./prompts.ts";
 import { areDependenciesSatisfied, buildFanInContext, pickRunnableQueuedThreads } from "./queue.ts";
+import { isSessionNotFoundError, PROJECT_PAUSED_ERROR } from "./errors.ts";
 import {
   cleanDependsOn,
   countActiveWorkingThreads,
@@ -198,7 +199,8 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     try {
       await ctx.session.prompt({ sessionID: thread.sessionID, text });
       return thread;
-    } catch {
+    } catch (error) {
+      if (!isSessionNotFoundError(error)) throw error;
       const recovered = await recreateWorkerSession(
         thread,
         project ?? (await store.getProject(thread.projectID)),
@@ -605,6 +607,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     if (!existingThread) return undefined;
     const project = await store.getProject(existingThread.projectID);
     if (project?.archived === true) return undefined;
+    if (project?.paused === true) throw new Error(PROJECT_PAUSED_ERROR);
     const now = nowMs();
     const updated = await store.mutateThread(threadID, (current) => ({
       ...current,

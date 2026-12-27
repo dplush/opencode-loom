@@ -6,7 +6,6 @@ import {
   formatModelRef as formatModelRefBase,
   parseModelRef as parseModelRefBase,
   prop,
-  readNumber,
   readString,
   slugify,
 } from "./server-helpers.ts";
@@ -20,8 +19,6 @@ import type {
 
 export type ModelRef = { providerID: string; id: string; variant?: string };
 export type HostAutomationInfo = Awaited<ReturnType<Plugin.Context["experimental"]["automation"]["list"]>>[number];
-
-const RATE_LIMIT_MESSAGE_PATTERN = /rate[\s_-]*limit|too many requests|quota|\b429\b/i;
 
 export function threadLocation(
   thread: Pick<ThreadRecord, "directory" | "worktreeDirectory">,
@@ -125,14 +122,6 @@ export function toProjectAutomationInfo(info: HostAutomationInfo, projectID: str
         ? info.action.command
         : info.action.code;
   return { id: info.id, name, schedule, prompt, enabled: info.status === "active" };
-}
-
-export function isRateLimitError(error: unknown): boolean {
-  if (readNumber(error, "status") === 429) return true;
-  const message = readString(error, "message");
-  if (message && RATE_LIMIT_MESSAGE_PATTERN.test(message)) return true;
-  const body = readString(prop(error, "response"), "body");
-  return Boolean(body && RATE_LIMIT_MESSAGE_PATTERN.test(body));
 }
 
 export function extractTextFromToolResult(result: unknown): string {

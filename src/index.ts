@@ -11,9 +11,9 @@ import {
 } from "./notify.ts";
 import {
   extractTextFromToolResult,
-  isRateLimitError,
   sleepWithSignal,
 } from "./plugin-helpers.ts";
+import { classifyProviderError, isLimitErrorKind, isSessionNotFoundError } from "./errors.ts";
 import { createProjectRuntime } from "./project-runtime.ts";
 import {
   buildCoordinatorContextBlock,
@@ -308,9 +308,11 @@ export async function setupProjectsPlugin(
     nowMs,
     emitChange,
     syncCoordinatorContext,
+    drainProjectQueue,
     automation: ctx.experimental?.automation,
   });
-  const { archiveProject, unarchiveProject, restartCoordinator } = lifecycleRuntime;
+  const { archiveProject, unarchiveProject, restartCoordinator, pauseProject, resumeProject, deleteProject } =
+    lifecycleRuntime;
   const suggestionRuntime = createSuggestionRuntime({
     store,
     nowMs,
@@ -530,13 +532,44 @@ export async function setupProjectsPlugin(
       const found = await store.findThreadBySession(event.sessionID);
       if (!found || found.status === "resolved") return;
       if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
-      if (!isRateLimitError(event.error)) return;
+      const errorInfo = classifyProviderError(event.error);
+      if (!isLimitErrorKind(errorInfo.kind)) return;
       const decisionDelay = event.decision.retry && Number.isFinite(event.decision.delay) ? Math.max(0, event.decision.delay) : undefined;
       const retryAfterDelay = event.error.retryAfterMs !== undefined && Number.isFinite(event.error.retryAfterMs) ? Math.max(0, event.error.retryAfterMs) : undefined;
       const now = nowMs();
       const rateLimitedUntil = now + (decisionDelay ?? retryAfterDelay ?? DEFAULT_RATE_LIMIT_DELAY_MS);
       const project = await store.getProject(found.projectID);
-      if (project && !isAutoContinueAfterLimitEnabled(project)) {
+      const autoContinue = project ? isAutoContinueAfterLimitEnabled(project) : true;
+      const hostExhausted = event.decision.retry === false;
+      const hardStop =
+        errorInfo.kind === "free_limit" ||
+        errorInfo.kind === "budget" ||
+        errorInfo.kind === "payment";
+
+      if (hostExhausted || hardStop) {
+        // The host already gave up (or this limit can't be waited out): surface
+        // the real reason instead of leaving a working thread stuck.
+        event.decision = { retry: false };
+        const updated = await store.mutateThread(found.id, (current) =>
+          current.status !== "working"
+            ? undefined
+            : {
+                ...current,
+                status: "waiting_on_you",
+                waitingReason: errorInfo.summary,
+                subtitle: errorInfo.summary.slice(0, 120),
+                lastError: errorInfo.summary,
+                rateLimitedUntil,
+                updatedAt: now,
+              },
+        );
+        if (!updated) return;
+        await emitChange(updated.projectID, "thread_rate_limited", updated.id, updated);
+        if (project) await notifyCoordinator(project, updated, errorInfo.summary);
+        return;
+      }
+
+      if (!autoContinue) {
         event.decision = { retry: false };
         const pausedForLimit = await store.mutateThread(found.id, (current) =>
           buildRateLimitWaitingPatch(current, now, rateLimitedUntil),
@@ -589,7 +622,7 @@ export async function setupProjectsPlugin(
     setStepStartedAt: state.setStepStartedAt,
     getStepStartedAt: state.getStepStartedAt,
     crossProject,
-    archiveProject, unarchiveProject, restartCoordinator,
+    archiveProject, unarchiveProject, restartCoordinator, pauseProject, resumeProject, deleteProject,
     suggestions: suggestionRuntime,
   });
   const registeredRpc = rpcReg;
@@ -705,26 +738,92 @@ export async function setupProjectsPlugin(
       for (const thread of await store.listThreads(project.id)) {
         if (controller.signal.aborted) return;
         if (thread.status !== "working" || !thread.sessionID) continue;
-        const messages = await ctx.session.context({ sessionID: thread.sessionID }).catch(() => undefined);
+
+        let messages;
+        let sessionMissing = false;
+        try {
+          messages = await ctx.session.context({ sessionID: thread.sessionID });
+        } catch (error) {
+          if (isSessionNotFoundError(error)) sessionMissing = true;
+          else continue;
+        }
+
+        if (sessionMissing) {
+          const updated = await store.mutateThread(thread.id, (current) =>
+            current.status !== "working"
+              ? undefined
+              : {
+                  ...current,
+                  status: "waiting_on_you",
+                  waitingReason: "Sesión no encontrada tras reinicio: escribe un mensaje para recuperar el hilo",
+                  subtitle: "Sesión ausente",
+                  updatedAt: nowMs(),
+                },
+          );
+          if (updated && updated.status !== "working") {
+            changedAny = true;
+            await emitChange(project.id, "thread_reconciled", updated.id, updated);
+            await notifyCoordinator(
+              project,
+              updated,
+              "La sesión del hilo ya no existe y quedó a la espera de tu mensaje.",
+            );
+          }
+          continue;
+        }
+
         if (!messages || messages.length === 0) continue;
         const last = messages[messages.length - 1];
         if (!last || last.type !== "idle") continue;
-        const failed = prop(last, "outcome") === "failed";
-        const nextStatus: ThreadStatus = failed ? "waiting_on_you" : thread.prUrl ? "ready_for_review" : "idle";
+
+        const outcome = readString(last, "outcome");
+        if (outcome === "failed" || outcome === "interrupted") {
+          const errorInfo = classifyProviderError(prop(last, "error"));
+          const reason =
+            outcome === "interrupted" || errorInfo.kind === "other"
+              ? "Hilo interrumpido tras reinicio del servidor"
+              : errorInfo.summary;
+          const updated = await store.mutateThread(thread.id, (current) =>
+            current.status !== "working"
+              ? undefined
+              : {
+                  ...current,
+                  status: "waiting_on_you",
+                  subtitle: "Interrumpido (reinicio)",
+                  waitingReason: reason,
+                  lastError: errorInfo.summary,
+                  updatedAt: nowMs(),
+                },
+          );
+          if (updated && updated.status !== "working") {
+            changedAny = true;
+            await emitChange(project.id, "thread_reconciled", updated.id, updated);
+            await notifyCoordinator(project, updated, reason);
+          }
+          continue;
+        }
+
+        const nextStatus: ThreadStatus = thread.prUrl ? "ready_for_review" : "idle";
         const updated = await store.mutateThread(thread.id, (current) =>
-          current.status !== "working" ? undefined : {
-            ...current, status: nextStatus,
-            subtitle: failed ? "Interrumpido (reinicio)" : nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
-            waitingReason: failed ? "Hilo interrumpido tras reinicio del servidor" : undefined,
-            updatedAt: nowMs(),
-          },
+          current.status !== "working"
+            ? undefined
+            : {
+                ...current,
+                status: nextStatus,
+                subtitle: nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
+                waitingReason: undefined,
+                updatedAt: nowMs(),
+              },
         );
         if (updated && updated.status !== "working") {
           changedAny = true;
           await emitChange(project.id, "thread_reconciled", updated.id, updated);
         }
       }
-      if (changedAny) await syncCoordinatorContext(project.id);
+      if (changedAny) {
+        await syncCoordinatorContext(project.id);
+        await drainProjectQueue(project.id);
+      }
     });
 
   const scheduleInterval = (fn: () => Promise<void>, intervalMs: number): void => {

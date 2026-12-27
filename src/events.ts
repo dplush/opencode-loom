@@ -3,8 +3,10 @@ import {
   DEFAULT_VERIFY_TIMEOUT_MS,
   extractSessionID,
   isSameDir,
+  prop,
   runVerifyCommand,
 } from "./server-helpers.ts";
+import { classifyProviderError, isTierEscalationBlockingKind } from "./errors.ts";
 import { extractSessionTokenUsage } from "./server-timeline.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ThreadRuntimeState } from "./thread-runtime.ts";
@@ -122,19 +124,33 @@ export function createEventHandler(deps: EventHandlerDeps) {
 
     if (event.type === "session.execution.failed") {
       const freshFailed = await store.getThread(found.id);
-      if (!freshFailed || freshFailed.status === "resolved" || freshFailed.status === "queued" || freshFailed.status === "snoozed") {
+      if (
+        freshFailed === undefined ||
+        freshFailed.status === "resolved" ||
+        freshFailed.status === "queued" ||
+        freshFailed.status === "snoozed"
+      ) {
         return;
       }
+      // With autoContinueAfterLimit=false the retry hook already parked the
+      // thread in waiting_on_you; a trailing execution.failed must not revert
+      // it nor re-prompt it.
+      if (freshFailed.status === "waiting_on_you") return;
+
       const project = await store.getProject(freshFailed.projectID);
-      const nextConfig =
-        project &&
+      const error = prop(prop(event, "data"), "error");
+      const errorInfo = classifyProviderError(error);
+      const shouldEscalate =
+        project !== undefined &&
         !project.paused &&
         project.autoEscalateTier !== false &&
-        (freshFailed.escalationCount ?? 0) < 2
-          ? findNextConfiguredEscalationTier(project, freshFailed.tier)
-          : undefined;
+        (freshFailed.escalationCount ?? 0) < 2 &&
+        !isTierEscalationBlockingKind(errorInfo.kind);
+      const nextConfig = shouldEscalate
+        ? findNextConfiguredEscalationTier(project, freshFailed.tier)
+        : undefined;
 
-      if (project && nextConfig !== undefined) {
+      if (project !== undefined && nextConfig !== undefined) {
         const canonicalModel = formatModelRefValue(nextConfig.model);
         try {
           await ctx.session.switchModel({ sessionID: freshFailed.sessionID, model: nextConfig.model });
@@ -174,14 +190,17 @@ export function createEventHandler(deps: EventHandlerDeps) {
         }
       }
 
+      const waitingReason = errorInfo.summary;
+      const subtitle = errorInfo.kind === "other" ? "Error en la ejecución" : "Error del proveedor";
       const updated = await store.mutateThread(freshFailed.id, (current) =>
         current.status === "resolved" || current.status === "queued" || current.status === "snoozed"
           ? undefined
           : {
               ...current,
               status: "waiting_on_you",
-              waitingReason: "La ejecución falló y requiere revisión",
-              subtitle: "Error en la ejecución",
+              waitingReason,
+              subtitle,
+              lastError: errorInfo.summary,
               rateLimitedUntil: undefined,
               updatedAt: nowMs(),
             },
@@ -189,7 +208,8 @@ export function createEventHandler(deps: EventHandlerDeps) {
       if (updated) {
         await deps.afterThreadStopped(updated, "thread_failed", {
           project,
-          headline: "El hilo ha fallado durante su ejecución.",
+          headline: `El hilo ha fallado: ${waitingReason}`,
+          details: errorInfo.summary,
         });
       }
       return;

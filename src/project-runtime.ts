@@ -224,6 +224,9 @@ When the exploration reports back, summarize it to me and call \`project_propose
     if (input.project.archived === true) {
       throw new Error("Automations are suspended while the project is archived.");
     }
+    if (input.project.paused === true) {
+      throw new Error("Automations are suspended while the project is paused.");
+    }
     const created = await automationApi.create({
       sessionID: input.project.coordinatorSessionID,
       directory: input.project.directory,

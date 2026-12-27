@@ -21,6 +21,7 @@ import {
   slugify,
 } from "./server-helpers.ts";
 import { buildActiveStep, extractTimelineAndTodos } from "./server-timeline.ts";
+import { isProjectPausedError, PROJECT_PAUSED_ERROR } from "./errors.ts";
 import type { PendingFormInfo, PendingPermissionInfo } from "./types.ts";
 
 export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
@@ -48,7 +49,15 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
     sendToThread: async (rawInput: unknown, context: ProjectsRpcContext<"sendToThread">) => {
       const threadID = readString(rawInput, "threadID") ?? "";
       const message = readString(rawInput, "message") ?? "";
-      const updated = await deps.deliverMessageToThread(threadID, message, "Recibiendo mensaje");
+      let updated;
+      try {
+        updated = await deps.deliverMessageToThread(threadID, message, "Recibiendo mensaje");
+      } catch (error) {
+        if (isProjectPausedError(error)) {
+          return context.error("unavailable", PROJECT_PAUSED_ERROR, { reason: "project_paused" });
+        }
+        throw error;
+      }
       if (!updated) {
         return context.error("not_found", "Thread not found", { threadID });
       }

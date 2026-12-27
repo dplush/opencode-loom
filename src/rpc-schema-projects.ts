@@ -114,6 +114,12 @@ export const projectMethodSchemas = defineSchema({
         required: ["projectID"],
         additionalProperties: false,
       },
+      invalid_input: {
+        type: "object",
+        properties: { reason: { type: "string" } },
+        required: ["reason"],
+        additionalProperties: false,
+      },
     },
   },
   deleteProject: {

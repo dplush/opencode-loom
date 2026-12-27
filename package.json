@@ -32,10 +32,13 @@
   },
   "files": [
     "src",
+    "!src/**/*.test.ts",
     "gui",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "docs/architecture.md",
+    "AGENTS.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

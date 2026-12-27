@@ -8,6 +8,7 @@ import {
   toProjectAutomationInfo,
 } from "./plugin-helpers.ts";
 import { COORDINATOR_AGENT_ID } from "./prompts.ts";
+import { removeCleanGitWorktree } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ProjectRecord, ProjectSnapshot, SuspendedAutomation } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
@@ -25,6 +26,7 @@ export interface LifecycleRuntimeDeps {
     threadPatch?: Record<string, unknown>,
   ) => Promise<void>;
   readonly syncCoordinatorContext: (projectID: string) => Promise<void>;
+  readonly drainProjectQueue: (projectID: string) => Promise<unknown>;
   readonly automation?: AutomationApi;
 }
 
@@ -197,7 +199,91 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
     return store.getSnapshot(projectID);
   };
 
-  return { archiveProject, unarchiveProject, restartCoordinator };
+  const pauseProject = async (projectID: string): Promise<ProjectSnapshot | undefined> => {
+    const project = await store.getProject(projectID);
+    if (!project) return undefined;
+    const now = nowMs();
+    const threads = await store.listThreads(projectID);
+    for (const thread of threads) {
+      if (thread.status !== "working") continue;
+      if (thread.sessionID) {
+        try {
+          await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+        } catch {
+          /* Session may be gone; still park the thread cleanly. */
+        }
+      }
+      await store.mutateThread(thread.id, (current) =>
+        current.status !== "working"
+          ? undefined
+          : {
+              ...current,
+              status: "idle",
+              subtitle: "En pausa",
+              waitingReason: undefined,
+              rateLimitedUntil: undefined,
+              updatedAt: now,
+            },
+      );
+    }
+    const suspended = await suspendProjectAutomations(project);
+    const updated = await store.mutateProject(projectID, (current) => ({
+      ...current,
+      paused: true,
+      ...(suspended.length > 0
+        ? { suspendedAutomations: [...(current.suspendedAutomations ?? []), ...suspended] }
+        : {}),
+      updatedAt: now,
+    }));
+    if (!updated) return undefined;
+    await deps.syncCoordinatorContext(projectID);
+    await deps.emitChange(projectID, "project_paused");
+    return store.getSnapshot(projectID);
+  };
+
+  const resumeProject = async (projectID: string): Promise<ProjectSnapshot | undefined> => {
+    const project = await store.getProject(projectID);
+    if (!project) return undefined;
+    if (project.paused !== true && (project.suspendedAutomations?.length ?? 0) === 0) {
+      return store.getSnapshot(projectID);
+    }
+    await restoreProjectAutomations(project);
+    const updated = await store.mutateProject(projectID, (current) => ({
+      ...current,
+      paused: false,
+      suspendedAutomations: undefined,
+      updatedAt: nowMs(),
+    }));
+    if (!updated) return undefined;
+    await deps.syncCoordinatorContext(projectID);
+    await deps.emitChange(projectID, "project_resumed");
+    await deps.drainProjectQueue(projectID);
+    return store.getSnapshot(projectID);
+  };
+
+  const deleteProject = async (projectID: string): Promise<{ readonly deleted: boolean }> => {
+    const project = await store.getProject(projectID);
+    if (!project) return { deleted: false };
+    const threads = await store.listThreads(projectID);
+    for (const thread of threads) {
+      if (thread.sessionID && thread.status === "working") {
+        try {
+          await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+        } catch {
+          /* Session may be gone; proceed with removal. */
+        }
+      }
+      if (thread.worktreeDirectory) {
+        await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
+      }
+    }
+    await suspendProjectAutomations(project);
+    await store.deleteProject(projectID);
+    await deps.emitChange(projectID, "project_deleted");
+    return { deleted: true };
+  };
+
+  return { archiveProject, unarchiveProject, restartCoordinator, pauseProject, resumeProject, deleteProject };
 }
 
 export type LifecycleRuntime = ReturnType<typeof createLifecycleRuntime>;

@@ -71,6 +71,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
     },
     updateProject: async (rawInput: unknown, context: ProjectsRpcContext<"updateProject">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
+      const before = await store.getProject(projectID);
       const name = readString(rawInput, "name");
       const goal = readString(rawInput, "goal");
       const instructions = readString(rawInput, "instructions");
@@ -151,6 +152,14 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         return context.error("not_found", "Project not found", { projectID });
       }
 
+      const pausedBefore = before?.paused === true;
+      const pausedAfter = updated.paused === true;
+      if (!pausedBefore && pausedAfter) {
+        await deps.pauseProject(updated.id);
+      } else if (pausedBefore && !pausedAfter) {
+        await deps.resumeProject(updated.id);
+      }
+
       if (coordinatorModelInput !== undefined && coordinatorModelInput.trim() !== "") {
         const parsedCoordModel = parseModelRef(coordinatorModelInput);
         if (parsedCoordModel) {
@@ -178,11 +187,8 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
     },
     deleteProject: async (rawInput: unknown) => {
       const projectID = readString(rawInput, "projectID") ?? "";
-      const existing = await store.getProject(projectID);
-      if (!existing) return { deleted: false };
-      await store.deleteProject(projectID);
-      await deps.emitChange(projectID, "project_deleted");
-      return { deleted: true };
+      const result = await deps.deleteProject(projectID);
+      return { deleted: result.deleted };
     },
     writeMemory: async (rawInput: unknown, context: ProjectsRpcContext<"writeMemory">) => {
       const projectID = readString(rawInput, "projectID") ?? "";

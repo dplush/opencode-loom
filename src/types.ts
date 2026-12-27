@@ -188,6 +188,7 @@ export interface ThreadRecord {
   readonly updatedAt: number;
   readonly lastReportedSummary?: string;
   readonly lastNotifiedAt?: number;
+  readonly lastError?: string;
 }
 
 export type CrossProjectApprovalKind = "message" | "read" | "manage";

@@ -59,6 +59,12 @@ export const threadMethodSchemas = defineSchema({
         required: ["threadID"],
         additionalProperties: false,
       },
+      unavailable: {
+        type: "object",
+        properties: { reason: { type: "string" } },
+        required: ["reason"],
+        additionalProperties: false,
+      },
     },
   },
   stopThread: {

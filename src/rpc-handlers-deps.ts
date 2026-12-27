@@ -93,6 +93,9 @@ export interface ProjectsRpcDeps {
   readonly archiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
   readonly unarchiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
   readonly restartCoordinator: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly pauseProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly resumeProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly deleteProject: (projectID: string) => Promise<{ readonly deleted: boolean }>;
   readonly suggestions: SuggestionRuntime;
 }
 

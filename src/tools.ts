@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import type { CrossProjectService } from "./cross-project.ts";
 import { isCoordinatorOnlyTool, resolveSafeArtifactPath } from "./security.ts";
+import { isProjectPausedError, PROJECT_PAUSED_ERROR } from "./errors.ts";
 import {
   extractPrUrlFromText,
   makeId,
@@ -259,7 +260,13 @@ export function registerProjectTools(
         const threadID = readString(rawInput, "threadID");
         const message = readString(rawInput, "message");
         if (!threadID || !message) return { content: "threadID and message are required." };
-        const updated = await deps.deliverMessageToThread(threadID, message, "Procesando seguimiento");
+        let updated;
+        try {
+          updated = await deps.deliverMessageToThread(threadID, message, "Procesando seguimiento");
+        } catch (error) {
+          if (isProjectPausedError(error)) return { content: PROJECT_PAUSED_ERROR };
+          throw error;
+        }
         if (!updated) return { content: `Thread ${threadID} not found.` };
         return { content: `Sent message to thread ${updated.title} (${updated.id}).` };
       },

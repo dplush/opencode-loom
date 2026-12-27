@@ -2,11 +2,53 @@ import { NotifyCooldownGuard, redactSensitiveText } from "./security.ts";
 import { ThreadNotificationBatcher, type QueuedThreadNotification } from "./server-usage.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ThreadRuntimeState } from "./thread-runtime.ts";
-import type { ProjectRecord, ThreadRecord } from "./types.ts";
+import type { ProjectRecord, ThreadRecord, ThreadStatus } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
 
-const URGENT_NOTIFICATION_PATTERN = /colisi|error|fall|failed|excepci|bloque|⚠/i;
+// Word-bounded urgency patterns. They must not fire on free-text worker activity
+// such as "fallback", "sin colisiones", "bloque de estilos", "src/errors.ts"
+// or "Corregido error de tipado".
+const URGENT_NOTIFICATION_PATTERNS: readonly RegExp[] = [
+  /⚠/u,
+  /\bcolisi[oó]n(?![\p{L}\p{N}])/iu,
+  /\bfall(?:o|ó|ada|ado|ando|idas?|idos?)(?![\p{L}\p{N}])/iu,
+  /(?:^|[.!?]\s*)error(?![\p{L}\p{N}])/iu,
+  /\bexcepci[oó]n(?![\p{L}\p{N}])/iu,
+  /\bbloque(?:ad[oa]|ado)(?![\p{L}\p{N}])/iu,
+  /\bfailed(?![\p{L}\p{N}])/iu,
+];
 const COLLISION_OTHER_THREAD_PATTERN = /colisi[oó]n[^()]*\((thr_[A-Za-z0-9_]+)\)/i;
+
+export function isUrgentNotificationHeadline(headline: string): boolean {
+  return URGENT_NOTIFICATION_PATTERNS.some((pattern) => pattern.test(headline));
+}
+
+export function isImmediateNotificationStatus(status: ThreadStatus): boolean {
+  return status === "waiting_on_you";
+}
+
+/**
+ * Whether this notification should wake the Coordinator (`resume: true`).
+ * Routine turn completions (`idle` without a PR or question) never wake it;
+ * they are queued so the Coordinator sees them on its next turn.
+ */
+export function shouldResumeCoordinator(status: ThreadStatus, urgent: boolean): boolean {
+  if (status === "waiting_on_you" || status === "ready_for_review" || status === "landing") {
+    return true;
+  }
+  if (status === "idle" || status === "resolved" || status === "queued" || status === "snoozed") {
+    return false;
+  }
+  return urgent;
+}
+
+function isImmediateNotification(thread: ThreadRecord, headline: string): boolean {
+  if (isImmediateNotificationStatus(thread.status)) return true;
+  if (thread.status === "idle" || thread.status === "resolved" || thread.status === "queued" || thread.status === "snoozed") {
+    return false;
+  }
+  return isUrgentNotificationHeadline(headline);
+}
 
 export interface CoordinatorNotifierDeps {
   readonly ctx: ProjectsPluginContext;
@@ -42,6 +84,10 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
   ): Promise<boolean> => {
     const fresh = await isLiveThread(threadID);
     if (!fresh) return false;
+    const project = await store.getProject(fresh.projectID);
+    if (!project || project.paused || project.archived === true || project.notifications === "off") {
+      return false;
+    }
     const relatedThreadID = relatedThreadIDFor(headline, explicitOtherThreadID);
     if (relatedThreadID) {
       const other = await store.getThread(relatedThreadID);
@@ -59,6 +105,9 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
             isDeliverable(item.threadID, item.headline, item.otherThreadID),
           onFlush: async (batch) => {
             const single = batch.items.length === 1 ? batch.items[0] : undefined;
+            const resume = batch.items.some((item) =>
+              shouldResumeCoordinator(item.status, isUrgentNotificationHeadline(item.headline)),
+            );
             try {
               await ctx.session.synthetic({
                 sessionID: batch.coordinatorSessionID,
@@ -75,7 +124,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
                   batchSize: batch.items.length,
                 },
                 delivery: "queue",
-                resume: true,
+                resume,
               });
             } catch {
               /* Ignore coordinator notification failures. */
@@ -90,9 +139,6 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     await store.mutateThread(threadID, (current) => ({ ...current, lastNotifiedAt: notifiedAt }));
   };
 
-  const isImmediateNotification = (thread: ThreadRecord, headline: string): boolean =>
-    thread.status === "waiting_on_you" || URGENT_NOTIFICATION_PATTERN.test(headline);
-
   const notifyCoordinator = async (
     project: ProjectRecord,
     thread: ThreadRecord,
@@ -100,7 +146,9 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     details?: string,
     notifyOptions?: { deduplicate?: boolean; otherThreadID?: string },
   ): Promise<boolean> => {
-    if (project.paused || project.archived === true) return false;
+    if (project.paused || project.archived === true || project.notifications === "off") {
+      return false;
+    }
     const freshThread = await isLiveThread(thread.id);
     if (!freshThread) return false;
     if (!(await isDeliverable(freshThread.id, headline, notifyOptions?.otherThreadID))) return false;
@@ -136,6 +184,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     if (freshThread.prUrl) lines.push(`PR: ${freshThread.prUrl}`);
     if (details !== undefined) lines.push("", redactSensitiveText(details));
 
+    const urgent = isUrgentNotificationHeadline(headline);
     try {
       await ctx.session.synthetic({
         sessionID: project.coordinatorSessionID,
@@ -150,13 +199,18 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
           status: freshThread.status,
         },
         delivery: "queue",
-        resume: true,
+        resume: shouldResumeCoordinator(freshThread.status, urgent),
       });
       await markThreadNotified(freshThread.id);
       return true;
     } catch {
       return false;
     }
+  };
+
+  const flushProject = async (projectID: string): Promise<boolean> => {
+    if (notificationBatcher === undefined) return false;
+    return notificationBatcher.flushProject(projectID);
   };
 
   const clearThread = (threadID: string): void => {
@@ -167,7 +221,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     if (notificationBatcher !== undefined) await notificationBatcher.dispose();
   };
 
-  return { notifyCoordinator, clearThread, dispose };
+  return { notifyCoordinator, flushProject, clearThread, dispose };
 }
 
 export type CoordinatorNotifier = ReturnType<typeof createCoordinatorNotifier>;

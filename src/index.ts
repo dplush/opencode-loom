@@ -52,6 +52,7 @@ import {
   createThreadRuntimeState,
 } from "./thread-runtime.ts";
 import { registerProjectTools } from "./tools.ts";
+import { pruneSessionTools } from "./tool-policy.ts";
 import { createSuggestionRuntime } from "./suggestions-runtime.ts";
 import type {
   ActiveStepInfo,
@@ -74,7 +75,7 @@ const PR_WATCHER_INTERVAL_MS = 90 * 1000;
 const SNOOZE_CHECK_INTERVAL_MS = 30 * 1000;
 const MAX_TOUCHED_FILES = 60;
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60 * 1000;
-const DEFAULT_NOTIFICATION_BATCH_WINDOW_MS = 2500;
+const DEFAULT_NOTIFICATION_BATCH_WINDOW_MS = 12000;
 
 type TrackedEventType =
   | "session.execution.started" | "session.execution.succeeded" | "session.execution.failed"
@@ -485,8 +486,10 @@ export async function setupProjectsPlugin(
       try {
         if (!event.sessionID) return;
         const project = await store.findProjectBySession(event.sessionID);
-        if (!project || project.archived === true) return;
+        if (!project) return;
         if (event.sessionID === project.coordinatorSessionID) {
+          pruneSessionTools(event.tools, "coordinator");
+          if (project.archived === true) return;
           const snapshot = await store.getSnapshot(project.id);
           if (!snapshot) return;
           event.system.push({
@@ -497,6 +500,8 @@ export async function setupProjectsPlugin(
         }
         const thread = await store.findThreadBySession(event.sessionID);
         if (!thread) return;
+        pruneSessionTools(event.tools, "worker");
+        if (project.archived === true) return;
         event.system.push({
           type: "text",
           text: buildWorkerContextBlock(project, thread),
@@ -506,6 +511,19 @@ export async function setupProjectsPlugin(
       }
     });
     disposables.push(() => contextHookReg.dispose());
+
+    const idleHookReg = await ctx.session.hook("experimental.idle", async (event) => {
+      try {
+        if (!event.sessionID) return;
+        const project = await store.findProjectBySession(event.sessionID);
+        if (!project || project.coordinatorSessionID !== event.sessionID) return;
+        if (project.archived === true) return;
+        await notifier.flushProject(project.id);
+      } catch {
+        /* Never block session idle handling if pending flush fails. */
+      }
+    });
+    disposables.push(() => idleHookReg.dispose());
 
     const retryHookReg = await ctx.session.hook("retry", async (event) => {
       if (!event.sessionID) return;

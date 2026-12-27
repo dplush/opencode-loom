@@ -824,7 +824,7 @@ test("v0.9 notificaciones: reportes no urgentes se agrupan en un solo synthetic"
       const sent = harness.synthetics[0];
       assert.equal(sent.sessionID, "ses_coord_batch");
       assert.equal(sent.delivery, "queue");
-      assert.equal(sent.resume, true);
+      assert.equal(sent.resume, false, "idle completions without a PR must not wake the Coordinator");
       assert.equal(readString(sent.metadata, "kind"), "thread_report");
       assert.equal(readString(sent.metadata, "projectID"), "proj_batch");
       assert.equal(readNumber(sent.metadata, "batchSize"), 2);

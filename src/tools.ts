@@ -15,6 +15,7 @@ import {
 } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import { registerCrossProjectTools } from "./tools-cross.ts";
+import { registerMemoryTools } from "./tool-memory.ts";
 import {
   type SetupRecommendationInput,
   type SuggestedThreadInput,
@@ -534,6 +535,8 @@ export function registerProjectTools(
         return { content: `Saved project memory "${key.trim()}".` };
       },
     });
+
+    registerMemoryTools(editor, store);
 
     editor.add({
       name: "project_save_artifact",

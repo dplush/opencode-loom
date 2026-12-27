@@ -27,6 +27,7 @@ import type {
   ProjectRecord,
   ThreadPrInfo,
   ThreadRecord,
+  ThreadStatus,
   WorkspaceOverview,
 } from "./types.ts";
 
@@ -765,7 +766,31 @@ export function registerProjectTools(
       },
       execute: async () => {
         const overview = await deps.buildWorkspaceOverview();
-        return { content: JSON.stringify(overview, null, 2) };
+        const statusLabel: Record<ThreadStatus, string> = {
+          waiting_on_you: "Esperando respuesta",
+          ready_for_review: "Listo para revisar",
+          working: "Trabajando",
+          landing: "En merge",
+          queued: "En cola",
+          idle: "Inactivo",
+          snoozed: "Pospuesto",
+          resolved: "Resuelto",
+        };
+        const lines: string[] = [
+          `Proyectos: ${overview.totalProjects} · Trabajando: ${overview.totalWorking} · Esperando respuesta: ${overview.totalWaiting} · Listos para revisar: ${overview.totalReview} · En cola: ${overview.totalQueued} · Pospuestos: ${overview.totalSnoozed}`,
+        ];
+        if (overview.attentionThreads.length === 0) {
+          lines.push("Sin hilos que requieran atención.");
+        }
+        for (const item of overview.attentionThreads) {
+          const thread = item.thread;
+          const reason = thread.waitingReason?.trim() || thread.subtitle?.trim() || "";
+          const suffix = reason ? ` — ${reason}` : "";
+          lines.push(
+            `- [${item.projectName}] ${thread.title} (${statusLabel[thread.status]})${suffix}`,
+          );
+        }
+        return { content: lines.join("\n") };
       },
     });
   });

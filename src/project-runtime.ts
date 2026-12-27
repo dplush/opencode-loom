@@ -22,6 +22,15 @@ import type {
 } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
 
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
 async function isGitRepository(directory: string): Promise<boolean> {
   try {
     const stat = await fs.stat(path.join(directory, ".git"));
@@ -145,7 +154,7 @@ When the exploration reports back, summarize it to me and call \`project_propose
   const buildWorkspaceOverview = async (): Promise<WorkspaceOverview> => {
     const [allProjects, allThreads] = await Promise.all([
       store.listSummaries(),
-      store.listAllThreads(),
+      store.listWorkspaceThreads(),
     ]);
     const projects = allProjects.filter((project) => project.archived !== true);
     const projectNameById = new Map<string, string>(projects.map((p) => [p.id, p.name]));
@@ -254,18 +263,22 @@ When the exploration reports back, summarize it to me and call \`project_propose
     );
     if (targets.length === 0) return { updated: 0, threads: [] };
 
-    const updatedThreads: ThreadRecord[] = [];
-    const notifications: Array<{ thread: ThreadRecord; headline: string }> = [];
+    interface FetchedPr {
+      readonly thread: ThreadRecord;
+      readonly prInfo: ThreadPrInfo;
+      readonly shouldAutoFixCi: boolean;
+      readonly prevState: ThreadPrInfo["state"] | undefined;
+      readonly prevCheckStatus: ThreadPrInfo["checkStatus"] | undefined;
+    }
 
+    // Phase 1: fetch fresh PR info for every target (sequential to keep the existing
+    // `gh` call cadence), capturing the pre-refresh state used for transition notices.
+    const fetched: FetchedPr[] = [];
     for (const thread of targets) {
       const prRef = thread.prUrl?.trim() || (thread.prNumber !== undefined ? String(thread.prNumber) : undefined);
       if (!prRef) continue;
       const prInfo = await deps.fetchPrInfo(thread.worktreeDirectory ?? thread.directory, prRef);
       if (!prInfo) continue;
-
-      const prevState = thread.prInfo?.state;
-      const prevCheckStatus = thread.prInfo?.checkStatus;
-      const prevStatus = thread.status;
       const shouldAutoFixCi =
         project.autoFixCi === true &&
         prInfo.state === "OPEN" &&
@@ -273,8 +286,25 @@ When the exploration reports back, summarize it to me and call \`project_propose
         prInfo.headSha !== undefined &&
         prInfo.headSha !== thread.lastCiAutoFixSha &&
         (thread.ciAutoFixAttempts ?? 0) < 2;
+      fetched.push({
+        thread,
+        prInfo,
+        shouldAutoFixCi,
+        prevState: thread.prInfo?.state,
+        prevCheckStatus: thread.prInfo?.checkStatus,
+      });
+    }
 
-      const updated = await store.mutateThread(thread.id, (current) => {
+    // Phase 2: apply every real change in a single batched durable write. Threads whose
+    // PR info and status did not change are skipped (return undefined), so an idle poll
+    // performs zero writes.
+    const fetchedByID = new Map(fetched.map((item) => [item.thread.id, item]));
+    const changedThreads = await store.mutateThreads(
+      fetched.map((item) => item.thread.id),
+      (current) => {
+        const item = fetchedByID.get(current.id);
+        if (!item) return undefined;
+        const { prInfo, shouldAutoFixCi } = item;
         const transition = deriveThreadTransitionFromPr(current.status, prInfo, current.prNumber);
         const nextStatus = shouldAutoFixCi ? "working" : (transition.nextStatus ?? current.status);
         const nextSubtitle = shouldAutoFixCi
@@ -300,7 +330,9 @@ When the exploration reports back, summarize it to me and call \`project_propose
           current.prInfo?.reviewDecision !== prInfo.reviewDecision ||
           current.prInfo?.mergeQueue !== prInfo.mergeQueue ||
           current.prInfo?.title !== prInfo.title ||
-          current.prInfo?.headSha !== prInfo.headSha;
+          current.prInfo?.headSha !== prInfo.headSha ||
+          !sameStringArray(current.prInfo?.failingChecks, prInfo.failingChecks);
+        if (!changed) return undefined;
         return {
           ...current,
           status: nextStatus,
@@ -309,10 +341,20 @@ When the exploration reports back, summarize it to me and call \`project_propose
           ciAutoFixAttempts: nextAttempts,
           lastCiAutoFixSha: nextSha,
           prInfo,
-          updatedAt: changed ? nowMs() : current.updatedAt,
+          updatedAt: nowMs(),
         };
-      });
+      },
+    );
+    const changedByID = new Map(changedThreads.map((thread) => [thread.id, thread]));
+
+    // Phase 3: run per-thread side effects (CI auto-fix prompt, collision cleanup,
+    // transition notifications) over the threads that actually changed.
+    const updatedThreads: ThreadRecord[] = [];
+    const notifications: Array<{ thread: ThreadRecord; headline: string }> = [];
+    for (const item of fetched) {
+      const updated = changedByID.get(item.thread.id);
       if (!updated) continue;
+      const { prInfo, shouldAutoFixCi } = item;
 
       let finalThread = updated;
       if (shouldAutoFixCi) {
@@ -343,11 +385,14 @@ When the exploration reports back, summarize it to me and call \`project_propose
         await deps.clearCollisionsWithThread(project.id, [finalThread.id]);
       }
 
+      const prevStatus = item.thread.status;
       const transition = deriveThreadTransitionFromPr(prevStatus, prInfo, finalThread.prNumber);
       const becameMerged =
-        prInfo.state === "MERGED" && prevState !== "MERGED" && prevStatus !== "resolved";
+        prInfo.state === "MERGED" && item.prevState !== "MERGED" && prevStatus !== "resolved";
       const becameFailing =
-        prInfo.state === "OPEN" && prInfo.checkStatus === "failing" && prevCheckStatus !== "failing";
+        prInfo.state === "OPEN" &&
+        prInfo.checkStatus === "failing" &&
+        item.prevCheckStatus !== "failing";
       if (
         (becameMerged || (becameFailing && finalThread.status === "waiting_on_you")) &&
         transition.notifyHeadline

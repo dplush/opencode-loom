@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { Plugin } from "@opencode/plugin";
+import { normalizeRepoFilePath } from "./queue.ts";
 import { createSessionEventQueue } from "./events.ts";
 import {
   setupProjectsPlugin,
@@ -551,7 +552,11 @@ test("[v013][reconcile] arranque drena la cola aunque ningún hilo cambie", asyn
         "the queued thread must be drained at startup",
       );
       assert.equal(started, true);
-      await settleTicks();
+      // The session exists before the state is saved, and saving waits on the disk.
+      const deadline = Date.now() + 3000;
+      while ((await store.getThread("thr_active"))?.status !== "working" && Date.now() < deadline) {
+        await settleTicks(1);
+      }
       assert.equal((await store.getThread("thr_active"))?.status, "working");
       assert.equal((await store.getThread("thr_paused"))?.status, "queued");
       assert.equal((await store.getThread("thr_arch"))?.status, "queued");
@@ -1123,7 +1128,6 @@ test("[v013][activity] updater suave solo toca campos de actividad y no revive u
     );
     const harness = createHarness(dir, 20_000);
     harness.sessions.set("ses_worker_1", makeSessionInfo("ses_worker_1", dir));
-    const realDir = await fs.realpath(dir);
     const dispose = await setupProjectsPlugin(harness.ctx, store, harness.baseOptions());
     try {
       await harness.triggerToolBefore({
@@ -1135,7 +1139,7 @@ test("[v013][activity] updater suave solo toca campos de actividad y no revive u
       assert.ok(afterWorking);
       assert.equal(afterWorking.status, "working");
       assert.equal(afterWorking.subtitle, "Editando src/a.ts");
-      assert.deepEqual(afterWorking.touchedFiles, [path.join(realDir, "src", "a.ts")]);
+      assert.deepEqual(afterWorking.touchedFiles, [normalizeRepoFilePath("src/a.ts", dir)]);
       assert.equal(afterWorking.rateLimitedUntil, 50_000, "activity must not clear rateLimitedUntil");
       assert.equal(afterWorking.updatedAt, 20_000);
 
@@ -1165,8 +1169,8 @@ test("[v013][activity] updater suave solo toca campos de actividad y no revive u
       assert.equal(afterStale.status, "idle", "stale updater must not revive status to working");
       assert.equal(afterStale.subtitle, "Turno terminado", "stale updater must not change subtitle");
       assert.deepEqual(afterStale.touchedFiles, [
-        path.join(realDir, "src", "a.ts"),
-        path.join(realDir, "src", "b.ts"),
+        normalizeRepoFilePath("src/a.ts", dir),
+        normalizeRepoFilePath("src/b.ts", dir),
       ]);
       assert.equal(afterStale.rateLimitedUntil, 99_000);
       assert.equal(afterStale.updatedAt, 22_000);

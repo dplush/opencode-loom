@@ -391,7 +391,11 @@ test("v0.13 estado: normalizeStoreKey y el lock usan canonicalPath para alias de
     const realFile = path.join(realDir, "state.json");
     const linkFile = path.join(linkDir, "state.json");
     assert.equal(normalizeStoreKey(linkFile), normalizeStoreKey(realFile));
-    assert.equal(normalizeStoreKey(linkFile), canonicalPath(path.resolve(linkFile)));
+    const canonical = canonicalPath(path.resolve(linkFile));
+    assert.equal(
+      normalizeStoreKey(linkFile),
+      process.platform === "win32" ? canonical.toLowerCase() : canonical,
+    );
 
     const storeReal = new ProjectStore(realFile);
     const storeLink = new ProjectStore(linkFile);

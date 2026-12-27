@@ -17,7 +17,9 @@ import { collisionBusyKey, isolationConfirmedByServer } from "../gui/thread-acti
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-const readRepo = (rel: string): string => fs.readFileSync(path.join(repoRoot, rel), "utf8");
+// Git may check the sources out with CRLF on Windows.
+const readRepo = (rel: string): string =>
+  fs.readFileSync(path.join(repoRoot, rel), "utf8").replaceAll("\r\n", "\n");
 
 // ---------- 1. refresh retry releases the coalescing gate ----------
 

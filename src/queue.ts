@@ -23,8 +23,7 @@ function normalizeAnyPath(rawPath: string): string {
   if (!trimmed) return "";
   const win = isWindowsPath(trimmed);
   const pathMod = win ? path.win32 : path.posix;
-  const canonical = win ? trimmed : canonicalPath(trimmed);
-  let normalized = pathMod.normalize(canonical).replace(/\\/g, "/");
+  let normalized = pathMod.normalize(canonicalPath(trimmed)).replace(/\\/g, "/");
   if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
     normalized = normalized.replace(/\/+$/, "");
   }

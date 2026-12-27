@@ -364,7 +364,7 @@ test("server-usage: aggregateProjectUsage calcula totales y mantiene contrato ex
   ]);
 });
 
-test("server-usage: ThreadNotificationBatcher agrupa reportes dentro de ventana, coalesce por hilo y redacta secretos", async () => {
+test("server-usage: ThreadNotificationBatcher agrupa reportes dentro de ventana, coalesce por hilo y redacta secretos", async (t) => {
   const flushed: Array<ReturnType<typeof formatBatchedCoordinatorNotification>> = [];
   const errors: unknown[] = [];
 
@@ -378,6 +378,8 @@ test("server-usage: ThreadNotificationBatcher agrupa reportes dentro de ventana,
       errors.push(err);
     },
   });
+  // Deterministic window: advance the mocked timer instead of sleeping on the wall clock.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   try {
     batcher.enqueue({
@@ -420,7 +422,14 @@ test("server-usage: ThreadNotificationBatcher agrupa reportes dentro de ventana,
     assert.equal(batcher.pendingCount("proj_b"), 1);
     assert.equal(batcher.pendingCount(), 3);
 
-    await new Promise((resolve) => setTimeout(resolve, 140));
+    // Window has not elapsed yet.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(flushed.length, 0);
+    assert.equal(batcher.pendingCount(), 3);
+
+    t.mock.timers.tick(60);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     assert.equal(errors.length, 0);
     assert.equal(batcher.pendingCount(), 0);
@@ -444,6 +453,7 @@ test("server-usage: ThreadNotificationBatcher agrupa reportes dentro de ventana,
     assert.match(batchB.text, /^↩ Thread update: "Otro proyecto" \(thr_3\)/);
   } finally {
     await batcher.dispose();
+    t.mock.timers.reset();
   }
 });
 

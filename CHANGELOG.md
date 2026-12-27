@@ -2,6 +2,25 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Paths on macOS:** projects, threads, queues and artifacts compare paths as the disk does (symlinks, letter case, Unicode form). Threads opened through another spelling of the same folder no longer stay in `working` forever.
+- **State file:** pending soft updates are replayed over the state on disk instead of overwriting another process. The lock carries an owner token, a write that cannot take it fails instead of going ahead unlocked, and stale locks are removed under an exclusive guard.
+- **Isolated threads:** when the worktree cannot be created the thread reports git's reason instead of running in the main folder. Resuming a resolved isolated thread checks out its own branch in a new worktree and moves the session there.
+- **Cleanup:** deleting threads keeps those whose worktree has uncommitted changes and says so (`preservedThreadIDs`); working threads are interrupted first; a single thread can be targeted with `threadIDs`.
+- **Events:** each session's events run in order while sessions run in parallel, so a long `verifyCommand` no longer blocks the rest. Startup and reconnection share one reconciliation that always drains the queue, and a turn is verified once.
+- **Pause and delete:** a thread is only marked as stopped if its session was interrupted, late events do not wake threads of a paused project, and deleting a project also interrupts waiting and snoozed threads.
+- **Settings:** a changed `verifyCommand` can be confirmed from the save dialog or Settings; failed automation deletions are reported; adopting or moving a session twice at once no longer duplicates it.
+- **GUI:** stale responses no longer overwrite newer data, streaming text survives a timeline reload, memory and context changes repaint, links with `../`, dotfiles or `~` no longer point to the wrong file, and Mission Control shows the error instead of an empty overview.
+
+### Security
+- Secret redaction covers `Basic` and `X-Api-Key` headers, credentials in URLs, `*_PASS` names, and Stripe and GitLab tokens, and no longer hides type annotations or token counters.
+- The approval card states what "Permitir siempre" covers. Turning external access off, or revoking from Settings, clears the stored read and manage permissions.
+
+### Changed
+- CI also runs on macOS.
+
 ## [0.12.0] - 2026-12-27
 
 ### Added

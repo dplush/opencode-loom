@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { normalizeOptionalText } from "./forms.ts";
 import { buildProjectHandoffMarkdown } from "./handoff.ts";
 import { checkProjectInstructions } from "./instructions.ts";
+import { canonicalPath } from "./paths.ts";
 import { parseProjectNotificationSetting } from "./lifecycle.ts";
 import { COORDINATOR_AGENT_ID } from "./prompts.ts";
 import {
@@ -39,6 +40,25 @@ const MAX_ARTIFACT_BYTES = 65536;
 
 export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
   const { store, nowMs } = deps;
+  const sessionLocks = new Map<string, Promise<void>>();
+
+  const withSessionLock = async <T>(sessionID: string, run: () => Promise<T>): Promise<T> => {
+    const previous = sessionLocks.get(sessionID) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    sessionLocks.set(sessionID, tail);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (sessionLocks.get(sessionID) === tail) sessionLocks.delete(sessionID);
+    }
+  };
+
   return {
     listProjects: async () => {
       const projects = await store.listSummaries();
@@ -102,6 +122,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const rawModelTiers = prop(rawInput, "modelTiers");
       const allowCrossProjectMessaging = readBool(rawInput, "allowCrossProjectMessaging");
       const allowExternalAccess = readBool(rawInput, "allowExternalAccess");
+      const revokeCrossProjectPermissions = readBool(rawInput, "revokeCrossProjectPermissions");
       const maxConcurrentRaw = readNumber(rawInput, "maxConcurrentThreads");
       const verifyCommandInput = readString(rawInput, "verifyCommand");
       const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
@@ -127,6 +148,11 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
           allowCrossProjectMessaging !== undefined
             ? allowCrossProjectMessaging
             : project.allowCrossProjectMessaging;
+        const nextAllowExternalAccess =
+          allowExternalAccess !== undefined ? allowExternalAccess : project.allowExternalAccess;
+        const clearExternalPermissionLists =
+          revokeCrossProjectPermissions === true ||
+          (allowExternalAccess === false && project.allowExternalAccess === true);
         const nextVerifyCommand =
           verifyCommandInput === undefined
             ? project.verifyCommand
@@ -159,10 +185,13 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
               ? project.modelTiers
               : mergeProjectModelTiers(project.modelTiers, rawModelTiers),
           allowCrossProjectMessaging: nextAllowCrossProjectMessaging,
-          allowExternalAccess:
-            allowExternalAccess !== undefined ? allowExternalAccess : project.allowExternalAccess,
+          allowExternalAccess: nextAllowExternalAccess,
           crossProjectAllowList:
             nextAllowCrossProjectMessaging === false ? undefined : project.crossProjectAllowList,
+          crossProjectReadAllowList:
+            clearExternalPermissionLists ? undefined : project.crossProjectReadAllowList,
+          crossProjectManageAllowList:
+            clearExternalPermissionLists ? undefined : project.crossProjectManageAllowList,
           verifyCommand: nextVerifyCommand,
           verifyCommandPendingConfirmation: nextVerifyCommandPendingConfirmation,
           verifyTimeoutMs: parsePositiveIntOption(verifyTimeoutRaw, project.verifyTimeoutMs),
@@ -228,9 +257,23 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       context: ProjectsRpcContext<"confirmVerifyCommand">,
     ) => {
       const projectID = readString(rawInput, "projectID") ?? "";
-      const updated = await store.mutateProject(projectID, (project) =>
-        clearVerifyCommandPendingConfirmation(project),
-      );
+      const expectedVerifyCommand = readString(rawInput, "verifyCommand");
+      let mismatch = false;
+      const updated = await store.mutateProject(projectID, (project) => {
+        if (expectedVerifyCommand !== undefined) {
+          const savedCommand = project.verifyCommand?.trim() ?? "";
+          if (expectedVerifyCommand.trim() !== savedCommand) {
+            mismatch = true;
+            return undefined;
+          }
+        }
+        return clearVerifyCommandPendingConfirmation(project);
+      });
+      if (mismatch) {
+        return context.error("invalid_input", "verifyCommand does not match the saved command", {
+          reason: "verify_command_mismatch",
+        });
+      }
       if (!updated) return context.error("not_found", "Project not found", { projectID });
       await deps.syncCoordinatorContext(updated.id);
       await deps.emitChange(updated.id, "project_updated");
@@ -276,17 +319,6 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         });
       }
 
-      const existingProject = await store.findProjectBySession(sessionID);
-      if (existingProject) {
-        if (existingProject.coordinatorSessionID === sessionID) {
-          const existingSnap = await store.getSnapshot(existingProject.id);
-          if (existingSnap) return { snapshot: { ...existingSnap } };
-        }
-        return context.error("invalid_input", "Session already belongs to a project", {
-          reason: "session_already_in_project",
-        });
-      }
-
       const instructionsCheck = checkProjectInstructions(readString(rawInput, "instructions"));
       if (!instructionsCheck.ok) {
         return context.error(
@@ -296,64 +328,102 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         );
       }
 
-      const sessionInfo = await deps.session.get({ sessionID }).catch(() => undefined);
-      if (!sessionInfo) {
-        return context.error("not_found", "Session not found", { sessionID });
-      }
+      return withSessionLock(sessionID, async () => {
+        const existingProject = await store.findProjectBySession(sessionID);
+        if (existingProject) {
+          if (existingProject.coordinatorSessionID === sessionID) {
+            const existingSnap = await store.getSnapshot(existingProject.id);
+            if (existingSnap) return { snapshot: { ...existingSnap } };
+          }
+          return context.error("invalid_input", "Session already belongs to a project", {
+            reason: "session_already_in_project",
+          });
+        }
+        const existingThread = await store.findThreadBySession(sessionID);
+        if (existingThread) {
+          return context.error("invalid_input", "Session already belongs to a project", {
+            reason: "session_already_in_project",
+          });
+        }
 
-      const directory =
-        readString(rawInput, "directory")?.trim() ||
-        sessionInfo.location.directory ||
-        deps.locationDirectory;
-      try {
-        await deps.session.switchAgent({ sessionID, agent: COORDINATOR_AGENT_ID });
-      } catch {
-        // Ignore if agent switch fails.
-      }
-      try {
-        await deps.session.update({
-          sessionID,
-          title: name,
-          metadata: {
-            ...(sessionInfo.metadata ?? {}),
-            source: "opencode-projects",
-            role: "coordinator",
-          },
-        });
-      } catch {
-        // Ignore if session metadata update fails.
-      }
+        const sessionInfo = await deps.session.get({ sessionID }).catch(() => undefined);
+        if (!sessionInfo) {
+          return context.error("not_found", "Session not found", { sessionID });
+        }
 
-      const now = nowMs();
-      const project: ProjectRecord = {
-        id: makeId("proj"),
-        name,
-        goal: readString(rawInput, "goal")?.trim() ?? "",
-        directory,
-        coordinatorSessionID: sessionID,
-        instructions: instructionsCheck.value,
-        pinned: true,
-        paused: false,
-        contextItems: [
-          {
-            id: makeId("ctx"),
-            kind: "repo",
-            label: shortPath(directory),
-            target: directory,
-            addedAt: now,
-          },
-        ],
-        memory: [],
-        artifacts: [],
-        createdAt: now,
-        updatedAt: now,
-      };
+        const rawDirectory =
+          readString(rawInput, "directory")?.trim() ||
+          sessionInfo.location.directory ||
+          deps.locationDirectory;
+        const directory = canonicalPath(rawDirectory);
+        const now = nowMs();
+        const project: ProjectRecord = {
+          id: makeId("proj"),
+          name,
+          goal: readString(rawInput, "goal")?.trim() ?? "",
+          directory,
+          coordinatorSessionID: sessionID,
+          instructions: instructionsCheck.value,
+          pinned: true,
+          paused: false,
+          contextItems: [
+            {
+              id: makeId("ctx"),
+              kind: "repo",
+              label: shortPath(directory),
+              target: directory,
+              addedAt: now,
+            },
+          ],
+          memory: [],
+          artifacts: [],
+          createdAt: now,
+          updatedAt: now,
+        };
 
-      await store.saveProject(project);
-      await deps.syncCoordinatorContext(project.id);
-      await deps.emitChange(project.id, "project_adopted");
-      const threads: ThreadRecord[] = [];
-      return { snapshot: { project, threads } };
+        const racedProject = await store.findProjectBySession(sessionID);
+        if (racedProject) {
+          if (racedProject.coordinatorSessionID === sessionID) {
+            const racedSnap = await store.getSnapshot(racedProject.id);
+            if (racedSnap) return { snapshot: { ...racedSnap } };
+          }
+          return context.error("invalid_input", "Session already belongs to a project", {
+            reason: "session_already_in_project",
+          });
+        }
+        const racedThread = await store.findThreadBySession(sessionID);
+        if (racedThread) {
+          return context.error("invalid_input", "Session already belongs to a project", {
+            reason: "session_already_in_project",
+          });
+        }
+
+        await store.saveProject(project);
+
+        try {
+          await deps.session.switchAgent({ sessionID, agent: COORDINATOR_AGENT_ID });
+        } catch {
+          // Ignore if agent switch fails.
+        }
+        try {
+          await deps.session.update({
+            sessionID,
+            title: name,
+            metadata: {
+              ...(sessionInfo.metadata ?? {}),
+              source: "opencode-projects",
+              role: "coordinator",
+            },
+          });
+        } catch {
+          // Ignore if session metadata update fails.
+        }
+
+        await deps.syncCoordinatorContext(project.id);
+        await deps.emitChange(project.id, "project_adopted");
+        const threads: ThreadRecord[] = [];
+        return { snapshot: { project, threads } };
+      });
     },
     getProjectUsage: async (rawInput: unknown, context: ProjectsRpcContext<"getProjectUsage">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
@@ -452,17 +522,27 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         return context.error("unavailable", reason, { reason: "automation_create_failed" });
       }
     },
-    deleteAutomation: async (rawInput: unknown) => {
+    deleteAutomation: async (rawInput: unknown, context: ProjectsRpcContext<"deleteAutomation">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
       const automationID = readString(rawInput, "automationID")?.trim() ?? "";
-      if (!deps.automationDelete || !automationID) return { deleted: false };
+      if (!automationID) {
+        return context.error("invalid_input", "automationID is required", {
+          reason: "missing_required_fields",
+        });
+      }
+      if (!deps.automationDelete) {
+        return context.error("unavailable", "Automations are not available in this host", {
+          reason: "automations_unsupported",
+        });
+      }
       try {
         await deps.automationDelete({ automationID });
-        if (projectID) await deps.emitChange(projectID, "automation_deleted");
-        return { deleted: true };
-      } catch {
-        return { deleted: false };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return context.error("unavailable", reason, { reason: "automation_delete_failed" });
       }
+      if (projectID) await deps.emitChange(projectID, "automation_deleted");
+      return { deleted: true };
     },
     refreshPrStatus: async (rawInput: unknown, context: ProjectsRpcContext<"refreshPrStatus">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
@@ -483,73 +563,92 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
           reason: "missing_required_fields",
         });
       }
-      const project = await store.getProject(projectID);
-      if (!project) return context.error("not_found", "Project not found", { projectID });
-      if (project.coordinatorSessionID === sessionID) {
-        return context.error("invalid_input", "Session is already this project's coordinator", {
-          reason: "session_is_coordinator",
-        });
-      }
 
-      const existingThread = await store.findThreadBySession(sessionID);
-      if (existingThread && existingThread.projectID === project.id) {
-        return { thread: { ...existingThread } };
-      }
-      const existingProject = await store.findProjectBySession(sessionID);
-      if (existingProject && existingProject.coordinatorSessionID === sessionID) {
-        return context.error("invalid_input", "Session is another project's coordinator", {
-          reason: "session_is_coordinator",
-        });
-      }
+      return withSessionLock(sessionID, async () => {
+        const project = await store.getProject(projectID);
+        if (!project) return context.error("not_found", "Project not found", { projectID });
+        if (project.coordinatorSessionID === sessionID) {
+          return context.error("invalid_input", "Session is already this project's coordinator", {
+            reason: "session_is_coordinator",
+          });
+        }
 
-      if (existingThread) {
-        const previousProjectID = existingThread.projectID;
-        const moved = await store.mutateThread(existingThread.id, (current) => ({
-          ...current,
+        const existingThread = await store.findThreadBySession(sessionID);
+        if (existingThread && existingThread.projectID === project.id) {
+          return { thread: { ...existingThread } };
+        }
+        const existingProject = await store.findProjectBySession(sessionID);
+        if (existingProject && existingProject.coordinatorSessionID === sessionID) {
+          return context.error("invalid_input", "Session is another project's coordinator", {
+            reason: "session_is_coordinator",
+          });
+        }
+
+        if (existingThread) {
+          const previousProjectID = existingThread.projectID;
+          const moved = await store.mutateThread(existingThread.id, (current) => ({
+            ...current,
+            projectID: project.id,
+            ...(requestedTitle ? { title: requestedTitle } : {}),
+            updatedAt: nowMs(),
+          }));
+          if (!moved) return context.error("not_found", "Session not found", { sessionID });
+          await deps.clearCollisionsWithThread(previousProjectID, [moved.id]);
+          await deps.syncWorkerContext(project, moved);
+          await deps.syncCoordinatorContext(previousProjectID);
+          await deps.syncCoordinatorContext(project.id);
+          await deps.emitChange(previousProjectID, "thread_moved_out", moved.id, moved);
+          await deps.emitChange(project.id, "thread_moved_in", moved.id, moved);
+          await deps.drainProjectQueue(previousProjectID);
+          return { thread: { ...moved } };
+        }
+
+        const sessionInfo = await deps.session.get({ sessionID }).catch(() => undefined);
+        if (!sessionInfo) {
+          return context.error("not_found", "Session not found", { sessionID });
+        }
+
+        const sessionTitle = readString(sessionInfo, "title")?.trim() ?? "";
+        const title = requestedTitle || sessionTitle || `Sesión ${sessionID.slice(0, 8)}`;
+        const model = formatModelRef(sessionInfo.model);
+        const now = nowMs();
+        const thread: ThreadRecord = {
+          id: makeId("thr"),
           projectID: project.id,
-          ...(requestedTitle ? { title: requestedTitle } : {}),
-          updatedAt: nowMs(),
-        }));
-        if (!moved) return context.error("not_found", "Session not found", { sessionID });
-        await deps.clearCollisionsWithThread(previousProjectID, [moved.id]);
-        await deps.syncWorkerContext(project, moved);
-        await deps.syncCoordinatorContext(previousProjectID);
+          sessionID,
+          title,
+          goal: title,
+          status: "idle",
+          subtitle: "Sesión movida al proyecto",
+          directory: sessionInfo.location.directory || project.directory,
+          ...(model ? { model } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const currentProject = await store.getProject(project.id);
+        if (!currentProject) return context.error("not_found", "Project not found", { projectID });
+        const racedThread = await store.findThreadBySession(sessionID);
+        if (racedThread) {
+          if (racedThread.projectID === project.id) return { thread: { ...racedThread } };
+          return context.error("invalid_input", "Session already belongs to another project", {
+            reason: "session_already_in_project",
+          });
+        }
+        const racedCoordinator = await store.findProjectBySession(sessionID);
+        if (racedCoordinator && racedCoordinator.coordinatorSessionID === sessionID) {
+          return context.error("invalid_input", "Session is another project's coordinator", {
+            reason: "session_is_coordinator",
+          });
+        }
+
+        await store.saveThread(thread);
+        await store.mutateProject(project.id, (current) => ({ ...current, updatedAt: now }));
+        await deps.syncWorkerContext(currentProject, thread);
         await deps.syncCoordinatorContext(project.id);
-        await deps.emitChange(previousProjectID, "thread_moved_out", moved.id, moved);
-        await deps.emitChange(project.id, "thread_moved_in", moved.id, moved);
-        await deps.drainProjectQueue(previousProjectID);
-        return { thread: { ...moved } };
-      }
-
-      const sessionInfo = await deps.session.get({ sessionID }).catch(() => undefined);
-      if (!sessionInfo) {
-        return context.error("not_found", "Session not found", { sessionID });
-      }
-
-      const sessionTitle = readString(sessionInfo, "title")?.trim() ?? "";
-      const title = requestedTitle || sessionTitle || `Sesión ${sessionID.slice(0, 8)}`;
-      const model = formatModelRef(sessionInfo.model);
-      const now = nowMs();
-      const thread: ThreadRecord = {
-        id: makeId("thr"),
-        projectID: project.id,
-        sessionID,
-        title,
-        goal: title,
-        status: "idle",
-        subtitle: "Sesión movida al proyecto",
-        directory: sessionInfo.location.directory || project.directory,
-        ...(model ? { model } : {}),
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      await store.saveThread(thread);
-      await store.mutateProject(project.id, (current) => ({ ...current, updatedAt: now }));
-      await deps.syncWorkerContext(project, thread);
-      await deps.syncCoordinatorContext(project.id);
-      await deps.emitChange(project.id, "thread_moved_in", thread.id, thread);
-      return { thread: { ...thread } };
+        await deps.emitChange(project.id, "thread_moved_in", thread.id, thread);
+        return { thread: { ...thread } };
+      });
     },
     getWorkspaceOverview: async () => {
       const overview = await deps.buildWorkspaceOverview();

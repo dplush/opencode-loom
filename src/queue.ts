@@ -1,4 +1,5 @@
 import path from "node:path";
+import { canonicalPath } from "./paths.ts";
 import type {
   ArtifactRecord,
   ModelTier,
@@ -22,7 +23,8 @@ function normalizeAnyPath(rawPath: string): string {
   if (!trimmed) return "";
   const win = isWindowsPath(trimmed);
   const pathMod = win ? path.win32 : path.posix;
-  let normalized = pathMod.normalize(trimmed).replace(/\\/g, "/");
+  const canonical = win ? trimmed : canonicalPath(trimmed);
+  let normalized = pathMod.normalize(canonical).replace(/\\/g, "/");
   if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
     normalized = normalized.replace(/\/+$/, "");
   }
@@ -201,10 +203,29 @@ export function findFileCollision(
   normalizedFilePath: string,
   siblingThreads: readonly ThreadRecord[],
 ): ThreadRecord | undefined {
-  const targetEffectiveDir = normalizeAnyPath(
+  const directoryCache = new Map<string, string>();
+  const fileCache = new Map<string, string>();
+  const normalizeDirCached = (dir: string): string => {
+    const key = dir.trim();
+    const cached = directoryCache.get(key);
+    if (cached !== undefined) return cached;
+    const value = normalizeAnyPath(key);
+    directoryCache.set(key, value);
+    return value;
+  };
+  const normalizeFileCached = (filePath: string, baseDir: string): string => {
+    const key = `${baseDir}\u0000${filePath}`;
+    const cached = fileCache.get(key);
+    if (cached !== undefined) return cached;
+    const value = normalizeRepoFilePath(filePath, baseDir);
+    fileCache.set(key, value);
+    return value;
+  };
+
+  const targetEffectiveDir = normalizeDirCached(
     targetThread.worktreeDirectory?.trim() || targetThread.directory,
   );
-  const targetFile = normalizeRepoFilePath(normalizedFilePath, targetEffectiveDir);
+  const targetFile = normalizeFileCached(normalizedFilePath, targetEffectiveDir);
   if (!targetEffectiveDir || !targetFile) {
     return undefined;
   }
@@ -212,14 +233,14 @@ export function findFileCollision(
   for (const other of siblingThreads) {
     if (other.id === targetThread.id) continue;
     if (other.status !== "working") continue;
-    const otherEffectiveDir = normalizeAnyPath(
+    const otherEffectiveDir = normalizeDirCached(
       other.worktreeDirectory?.trim() || other.directory,
     );
     if (otherEffectiveDir !== targetEffectiveDir) continue;
     const touched = other.touchedFiles ?? [];
     if (
       touched.some(
-        (entry) => normalizeRepoFilePath(entry, otherEffectiveDir) === targetFile,
+        (entry) => normalizeFileCached(entry, otherEffectiveDir) === targetFile,
       )
     ) {
       return other;

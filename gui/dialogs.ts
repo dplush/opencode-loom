@@ -4,7 +4,7 @@ import { formatInstructionsCounter, isInstructionsOverLimit, instructionsLimitEr
 import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
-import { PROJECT_TEMPLATES } from "./templates";
+import { filterAvailableModelTiers, PROJECT_TEMPLATES } from "./templates";
 import type { ProjectSnapshot } from "./types";
 
 export interface ProjectDialogsDeps {
@@ -15,6 +15,7 @@ export interface ProjectDialogsDeps {
     Layout: LayoutService;
     Dialog: DialogService;
     Toast: ToastService;
+    Models?: ModelsService;
   };
   editors: {
     nameEditor: Editor;
@@ -36,7 +37,7 @@ export function registerProjectDialogsAndMenus(
   ctx: WindowContext,
   deps: ProjectDialogsDeps,
 ): void {
-  const { Server, Sessions, Tabs, Layout, Dialog, Toast } = deps.services;
+  const { Server, Sessions, Tabs, Layout, Dialog, Toast, Models } = deps.services;
   const { nameEditor, goalEditor, directoryEditor, instructionsEditor } = deps.editors;
   const { changed, state, maps, callbacks } = deps;
 
@@ -282,7 +283,7 @@ export function registerProjectDialogsAndMenus(
                 ui.field({
                   key: "project-dir",
                   editor: directoryEditor,
-                  placeholder: "C:\\Users\\...\\mi-repo",
+                  placeholder: "ruta/a/mi-repo",
                   mono: true,
                 }),
               ]),
@@ -361,19 +362,35 @@ export function registerProjectDialogsAndMenus(
                       if (res.ok && isProjectSnapshot(rawSnap)) {
                         let finalSnap = rawSnap;
                         if (chosenTemplate && chosenTemplate.modelTiers) {
-                          const tierRes = await Server.RpcAsync<unknown>(
-                            "projects",
-                            "updateProject",
-                            {
-                              projectID: rawSnap.project.id,
-                              modelTiers: chosenTemplate.modelTiers,
-                            },
+                          const catalog = Models ? Models.List() : [];
+                          const available = filterAvailableModelTiers(
+                            chosenTemplate.modelTiers,
+                            catalog,
                           );
-                          if (tierRes.ok) {
-                            const updatedSnap = getProp(unwrapRpc(tierRes.json), "snapshot");
-                            if (isProjectSnapshot(updatedSnap)) {
-                              finalSnap = updatedSnap;
+                          const hasTiers = Object.keys(available.tiers).length > 0;
+                          if (hasTiers) {
+                            const tierRes = await Server.RpcAsync<unknown>(
+                              "projects",
+                              "updateProject",
+                              {
+                                projectID: rawSnap.project.id,
+                                modelTiers: available.tiers,
+                              },
+                            );
+                            if (tierRes.ok) {
+                              const updatedSnap = getProp(unwrapRpc(tierRes.json), "snapshot");
+                              if (isProjectSnapshot(updatedSnap)) {
+                                finalSnap = updatedSnap;
+                              }
                             }
+                          }
+                          if (available.skipped.length > 0) {
+                            const skippedLabel = available.skipped
+                              .map((item) => `${item.tier} (${item.model})`)
+                              .join(", ");
+                            Toast.Show({
+                              title: `Tiers sin modelo en el catálogo, no fijados: ${skippedLabel}`,
+                            });
                           }
                         }
                         callbacks.storeSnapshot(finalSnap);

@@ -23,6 +23,7 @@ import type {
   ThreadStatus,
 } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
+import type { CleanupThreadsParams, CleanupThreadsResult } from "./tools.ts";
 
 const PROJECT_CONTEXT_KEY = "opencode-projects.state";
 
@@ -120,33 +121,68 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       },
     });
 
+  const prepareIsolatedWorktree = async (
+    thread: ThreadRecord,
+    project: ProjectRecord | undefined,
+  ): Promise<ThreadRecord> => {
+    if (thread.isolate !== true || thread.worktreeDirectory) return thread;
+    const repoDir = project?.directory ?? thread.directory;
+    // A thread that already had a session owns its branch: cleanup removes the worktree, never the branch.
+    const created = await maybeCreateIsolatedWorktree(repoDir, thread.title, thread.branch, Boolean(thread.sessionID));
+    if (thread.sessionID) {
+      try {
+        if (!ctx.session.move) throw new Error("This host cannot move the session to its new worktree");
+        await ctx.session.move({ sessionID: thread.sessionID, directory: created.worktreeDirectory });
+      } catch (error) {
+        // A missing session is recreated inside the worktree by the caller.
+        if (!isSessionNotFoundError(error)) {
+          await removeCleanGitWorktree(repoDir, created.worktreeDirectory);
+          throw error;
+        }
+      }
+    }
+    const updated = await store.mutateThread(thread.id, (current) => ({
+      ...current,
+      worktreeDirectory: created.worktreeDirectory,
+      branch: created.branch,
+    }));
+    if (!updated) {
+      await removeCleanGitWorktree(repoDir, created.worktreeDirectory);
+      throw new Error("Thread not found");
+    }
+    return updated;
+  };
+
   const recreateWorkerSession = async (
     thread: ThreadRecord,
     project: ProjectRecord | undefined,
   ): Promise<ThreadRecord> => {
     const parsedModel = resolveThreadModelRef(project, thread.model);
     const modelLabel = formatModelRefValue(parsedModel) ?? thread.model;
-    let usedWorktree = thread.worktreeDirectory;
+    const prepared = await prepareIsolatedWorktree(thread, project);
+    let usedWorktree = prepared.worktreeDirectory;
+    let branch = prepared.branch;
     let workerSession;
     try {
       workerSession = await createWorkerSession(
-        thread.projectID,
-        thread.title,
+        prepared.projectID,
+        prepared.title,
         parsedModel,
-        thread.directory,
+        prepared.directory,
         usedWorktree,
-        thread.sessionID,
+        prepared.sessionID,
       );
     } catch (error) {
-      if (!thread.worktreeDirectory) throw error;
+      if (!usedWorktree || prepared.isolate === true) throw error;
       usedWorktree = undefined;
+      branch = prepared.branch;
       workerSession = await createWorkerSession(
-        thread.projectID,
-        thread.title,
+        prepared.projectID,
+        prepared.title,
         parsedModel,
-        thread.directory,
+        prepared.directory,
         undefined,
-        thread.sessionID,
+        prepared.sessionID,
       );
     }
 
@@ -155,11 +191,19 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       ...current,
       sessionID: workerSession.id,
       worktreeDirectory: usedWorktree,
+      branch,
       model: modelLabel,
       updatedAt: recoveredAt,
     }));
     const recovered: ThreadRecord =
-      updated ?? { ...thread, sessionID: workerSession.id, worktreeDirectory: usedWorktree, model: modelLabel, updatedAt: recoveredAt };
+      updated ?? {
+        ...prepared,
+        sessionID: workerSession.id,
+        worktreeDirectory: usedWorktree,
+        branch,
+        model: modelLabel,
+        updatedAt: recoveredAt,
+      };
 
     const sections: string[] = [];
     if (project) sections.push(buildWorkerContextBlock(project, recovered));
@@ -215,6 +259,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     waitingReason: string,
     subtitle: string,
     onlyIfStatus?: ThreadStatus,
+    worktreePatch?: { readonly worktreeDirectory?: string; readonly branch?: string },
   ) =>
     store.mutateThread(threadID, (current) =>
       onlyIfStatus && current.status !== onlyIfStatus
@@ -225,6 +270,12 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
             waitingReason,
             subtitle,
             rateLimitedUntil: undefined,
+            ...(worktreePatch?.worktreeDirectory !== undefined
+              ? {
+                  worktreeDirectory: worktreePatch.worktreeDirectory,
+                  ...(worktreePatch.branch !== undefined ? { branch: worktreePatch.branch } : {}),
+                }
+              : {}),
             updatedAt: nowMs(),
           },
     );
@@ -300,119 +351,173 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     let changedAny = false;
     try {
       while (true) {
-        rerunDrain.delete(projectID);
-        const claimed = await withProjectScheduleLock<Claimed>(projectID, async () => {
-          const snapshot = await store.getSnapshot(projectID);
-          if (!snapshot || snapshot.project.archived === true) return { kind: "empty" };
-          const candidate = pickRunnableQueuedThreads(snapshot.project, snapshot.threads, nowMs())[0];
-          if (!candidate) return { kind: "empty" };
+        while (true) {
+          rerunDrain.delete(projectID);
+          const claimed = await withProjectScheduleLock<Claimed>(projectID, async () => {
+            const snapshot = await store.getSnapshot(projectID);
+            if (!snapshot || snapshot.project.archived === true) return { kind: "empty" };
+            const candidate = pickRunnableQueuedThreads(snapshot.project, snapshot.threads, nowMs())[0];
+            if (!candidate) return { kind: "empty" };
 
-          let worktreeDirectory = candidate.worktreeDirectory;
-          let branch = candidate.branch;
-          if (candidate.isolate && !worktreeDirectory) {
-            const created = await maybeCreateIsolatedWorktree(
-              snapshot.project.directory,
-              candidate.title,
-              branch,
-            );
-            worktreeDirectory = created.worktreeDirectory;
-            branch = created.branch;
-          }
-
-          const parsedModel = resolveThreadModelRef(snapshot.project, candidate.model, candidate.tier);
-          const modelLabel = formatModelRefValue(parsedModel) ?? candidate.model;
-          let sessionID = candidate.sessionID;
-          if (!sessionID) {
-            try {
-              sessionID = (
-                await createWorkerSession(
-                  snapshot.project.id,
+            let worktreeDirectory = candidate.worktreeDirectory;
+            let branch = candidate.branch;
+            let createdWorktree = false;
+            if (candidate.isolate && !worktreeDirectory) {
+              try {
+                const created = await maybeCreateIsolatedWorktree(
+                  snapshot.project.directory,
                   candidate.title,
-                  parsedModel,
-                  candidate.directory,
-                  worktreeDirectory,
-                )
-              ).id;
+                  branch,
+                );
+                worktreeDirectory = created.worktreeDirectory;
+                branch = created.branch;
+                createdWorktree = true;
+              } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                const failed = await markThreadWaitingError(
+                  candidate.id,
+                  `Error al crear worktree aislado: ${reason}`,
+                  "Error al crear worktree",
+                  "queued",
+                );
+                return failed
+                  ? { kind: "failed", projectID: snapshot.project.id, threadID: failed.id }
+                  : { kind: "empty" };
+              }
+            }
+
+            const parsedModel = resolveThreadModelRef(snapshot.project, candidate.model, candidate.tier);
+            const modelLabel = formatModelRefValue(parsedModel) ?? candidate.model;
+            let sessionID = candidate.sessionID;
+            let started: ThreadRecord | undefined;
+            try {
+              if (!sessionID) {
+                sessionID = (
+                  await createWorkerSession(
+                    snapshot.project.id,
+                    candidate.title,
+                    parsedModel,
+                    candidate.directory,
+                    worktreeDirectory,
+                  )
+                ).id;
+              }
+
+              const now = nowMs();
+              started = await store.mutateThread(candidate.id, (current) =>
+                current.status !== "queued"
+                  ? undefined
+                  : {
+                      ...current,
+                      sessionID,
+                      status: "working",
+                      subtitle: "Iniciando tarea",
+                      worktreeDirectory,
+                      branch,
+                      model: modelLabel,
+                      rateLimitedUntil: undefined,
+                      updatedAt: now,
+                    },
+              );
+              if (started) state.markTurnStarted(started.id, now);
             } catch {
+              let preservedWorktree:
+                | { readonly worktreeDirectory: string; readonly branch?: string }
+                | undefined;
+              if (createdWorktree && worktreeDirectory) {
+                const removed = await removeCleanGitWorktree(
+                  snapshot.project.directory,
+                  worktreeDirectory,
+                );
+                if (!removed) {
+                  preservedWorktree = {
+                    worktreeDirectory,
+                    ...(branch !== undefined ? { branch } : {}),
+                  };
+                }
+              }
               const failed = await markThreadWaitingError(
                 candidate.id,
                 "Error al iniciar el hilo en cola",
                 "Error al iniciar tarea",
                 "queued",
+                preservedWorktree,
               );
               return failed
                 ? { kind: "failed", projectID: snapshot.project.id, threadID: failed.id }
                 : { kind: "empty" };
             }
-          }
-
-          const now = nowMs();
-          const started = await store.mutateThread(candidate.id, (current) =>
-            current.status !== "queued"
-              ? undefined
-              : {
-                  ...current,
-                  sessionID,
-                  status: "working",
-                  subtitle: "Iniciando tarea",
+            if (!started) {
+              if (createdWorktree && worktreeDirectory) {
+                const removed = await removeCleanGitWorktree(
+                  snapshot.project.directory,
                   worktreeDirectory,
-                  branch,
-                  model: modelLabel,
-                  rateLimitedUntil: undefined,
-                  updatedAt: now,
-                },
-          );
-          if (!started) return { kind: "empty" };
+                );
+                if (!removed) {
+                  await store.mutateThread(candidate.id, (current) => ({
+                    ...current,
+                    worktreeDirectory,
+                    ...(branch !== undefined ? { branch } : {}),
+                  }));
+                }
+              }
+              return { kind: "empty" };
+            }
 
-          state.markTurnStarted(started.id, now);
-          const fanInContext =
-            started.dependsOn && started.dependsOn.length > 0
-              ? buildFanInContext(started, snapshot.threads, snapshot.project.artifacts)
-              : "";
-          return { kind: "started", project: snapshot.project, thread: started, fanInContext };
-        });
+            const fanInContext =
+              started.dependsOn && started.dependsOn.length > 0
+                ? buildFanInContext(started, snapshot.threads, snapshot.project.artifacts)
+                : "";
+            return { kind: "started", project: snapshot.project, thread: started, fanInContext };
+          });
 
-        if (claimed.kind === "empty") {
-          if (rerunDrain.has(projectID)) continue;
-          break;
-        }
-        if (claimed.kind === "failed") {
-          changedAny = true;
-          await deps.emitChange(claimed.projectID, "thread_failed", claimed.threadID);
-          continue;
-        }
-
-        await deps.syncWorkerContext(claimed.project, claimed.thread);
-        const initialPrompt = claimed.fanInContext
-          ? `${claimed.fanInContext}\n\n${claimed.thread.goal}`
-          : claimed.thread.goal;
-        try {
-          const activeThread = await promptWithSessionRecovery(
-            claimed.thread,
-            initialPrompt,
-            claimed.project,
-          );
-          changedAny = true;
-          startedAll.push(activeThread);
-          await deps.emitChange(
-            claimed.project.id,
-            "thread_dequeued",
-            activeThread.id,
-            activeThread,
-          );
-        } catch {
-          const failed = await markThreadWaitingError(
-            claimed.thread.id,
-            "Error al iniciar el hilo en cola",
-            "Error al iniciar tarea",
-          );
-          if (failed) {
+          if (claimed.kind === "empty") {
+            if (rerunDrain.has(projectID)) continue;
+            break;
+          }
+          if (claimed.kind === "failed") {
             changedAny = true;
-            await deps.emitChange(claimed.project.id, "thread_failed", failed.id, failed);
+            await deps.emitChange(claimed.projectID, "thread_failed", claimed.threadID);
+            continue;
+          }
+
+          await deps.syncWorkerContext(claimed.project, claimed.thread);
+          const initialPrompt = claimed.fanInContext
+            ? `${claimed.fanInContext}\n\n${claimed.thread.goal}`
+            : claimed.thread.goal;
+          try {
+            const activeThread = await promptWithSessionRecovery(
+              claimed.thread,
+              initialPrompt,
+              claimed.project,
+            );
+            changedAny = true;
+            startedAll.push(activeThread);
+            await deps.emitChange(
+              claimed.project.id,
+              "thread_dequeued",
+              activeThread.id,
+              activeThread,
+            );
+          } catch {
+            const failed = await markThreadWaitingError(
+              claimed.thread.id,
+              "Error al iniciar el hilo en cola",
+              "Error al iniciar tarea",
+            );
+            if (failed) {
+              changedAny = true;
+              await deps.emitChange(claimed.project.id, "thread_failed", failed.id, failed);
+            }
           }
         }
+        if (changedAny) {
+          await deps.syncCoordinatorContext(projectID);
+          changedAny = false;
+        }
+        if (rerunDrain.has(projectID)) continue;
+        break;
       }
-      if (changedAny) await deps.syncCoordinatorContext(projectID);
     } finally {
       activeDrains.delete(projectID);
     }
@@ -537,28 +642,56 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
           return { kind: "queued", project, thread: queuedThread };
         }
 
-        const isolated = input.isolate
-          ? await maybeCreateIsolatedWorktree(project.directory, input.title, requestedBranch)
-          : { worktreeDirectory: undefined, branch: requestedBranch };
-        const workerSession = await createWorkerSession(
-          project.id,
-          input.title.trim(),
-          parsedModel,
-          project.directory,
-          isolated.worktreeDirectory,
-        );
+        const isolated: { readonly worktreeDirectory?: string; readonly branch?: string } =
+          input.isolate
+            ? await maybeCreateIsolatedWorktree(project.directory, input.title, requestedBranch)
+            : { worktreeDirectory: undefined, branch: requestedBranch };
         const startedAt = nowMs();
-        const thread: ThreadRecord = {
-          ...sharedFields,
-          sessionID: workerSession.id,
-          status: "working",
-          subtitle: "Iniciando tarea",
-          ...(isolated.worktreeDirectory ? { worktreeDirectory: isolated.worktreeDirectory } : {}),
-          ...(isolated.branch ? { branch: isolated.branch } : {}),
-          createdAt: startedAt,
-          updatedAt: startedAt,
-        };
-        await store.saveThread(thread);
+        let thread: ThreadRecord;
+        try {
+          const workerSession = await createWorkerSession(
+            project.id,
+            input.title.trim(),
+            parsedModel,
+            project.directory,
+            isolated.worktreeDirectory,
+          );
+          thread = {
+            ...sharedFields,
+            sessionID: workerSession.id,
+            status: "working",
+            subtitle: "Iniciando tarea",
+            ...(isolated.worktreeDirectory ? { worktreeDirectory: isolated.worktreeDirectory } : {}),
+            ...(isolated.branch ? { branch: isolated.branch } : {}),
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          };
+          await store.saveThread(thread);
+        } catch (error) {
+          if (isolated.worktreeDirectory) {
+            const removed = await removeCleanGitWorktree(project.directory, isolated.worktreeDirectory);
+            if (!removed) {
+              const reason = error instanceof Error ? error.message : String(error);
+              const preserved: ThreadRecord = {
+                ...sharedFields,
+                sessionID: "",
+                status: "waiting_on_you",
+                subtitle: "Error al iniciar tarea",
+                waitingReason: `Error al iniciar el hilo: ${reason}`,
+                worktreeDirectory: isolated.worktreeDirectory,
+                ...(isolated.branch ? { branch: isolated.branch } : {}),
+                createdAt: startedAt,
+                updatedAt: startedAt,
+              };
+              try {
+                await store.saveThread(preserved);
+              } catch {
+                /* The store failure that triggered cleanup may persist. */
+              }
+            }
+          }
+          throw error;
+        }
         state.markTurnStarted(thread.id, startedAt);
         await store.mutateProject(project.id, (current) => ({ ...current, updatedAt: startedAt }));
         const fanInContext =
@@ -610,9 +743,14 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     const project = await store.getProject(existingThread.projectID);
     if (project?.archived === true) return undefined;
     if (project?.paused === true) throw new Error(PROJECT_PAUSED_ERROR);
+    const prepared = await prepareIsolatedWorktree(existingThread, project);
     const now = nowMs();
     const updated = await store.mutateThread(threadID, (current) => ({
       ...current,
+      ...(prepared.worktreeDirectory !== undefined
+        ? { worktreeDirectory: prepared.worktreeDirectory }
+        : {}),
+      ...(prepared.branch !== undefined ? { branch: prepared.branch } : {}),
       status: "working",
       subtitle: workingSubtitle,
       waitingReason: undefined,
@@ -625,7 +763,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     if (!updated) return undefined;
     state.markTurnStarted(updated.id, now);
     try {
-      const activeThread = await promptWithSessionRecovery(updated, message);
+      const activeThread = await promptWithSessionRecovery(updated, message, project);
       await deps.syncCoordinatorContext(activeThread.projectID);
       await deps.emitChange(activeThread.projectID, "thread_messaged", activeThread.id, activeThread);
       return activeThread;
@@ -644,27 +782,41 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     }
   };
 
-  const cleanupThreads = async (input: {
-    readonly projectID: string;
-    readonly statuses?: readonly string[];
-    readonly mode?: "resolve" | "delete";
-    readonly olderThanHours?: number;
-    readonly removeSessions?: boolean;
-    readonly resolvedSubtitle?: string;
-  }): Promise<{ affected: number; threadIDs: string[] } | undefined> => {
+  const cleanupThreads = async (
+    input: CleanupThreadsParams,
+  ): Promise<CleanupThreadsResult | undefined> => {
     const project = await store.getProject(input.projectID);
     if (!project) return undefined;
     const mode = input.mode === "delete" ? "delete" : "resolve";
+    const resultWithDirty = (
+      affected: number,
+      threadIDs: string[],
+      dirtyIDs: string[],
+    ): CleanupThreadsResult => ({
+      affected,
+      threadIDs,
+      ...(dirtyIDs.length > 0 ? { preservedThreadIDs: dirtyIDs } : {}),
+    });
+    const requestedIDs =
+      input.threadIDs !== undefined ? new Set<string>(input.threadIDs) : undefined;
+    if (requestedIDs && requestedIDs.size === 0) return resultWithDirty(0, [], []);
+
+    const statusesRequested = input.statuses !== undefined && input.statuses.length > 0;
     const parsedStatuses: ThreadStatus[] = [];
-    if (input.statuses && input.statuses.length > 0) {
-      for (const rawStatus of input.statuses) {
+    if (statusesRequested) {
+      for (const rawStatus of input.statuses ?? []) {
         const parsed = parseThreadStatus(rawStatus);
         if (parsed) parsedStatuses.push(parsed);
       }
-    } else parsedStatuses.push("idle");
-    if (parsedStatuses.length === 0) return { affected: 0, threadIDs: [] };
+    }
+    if (statusesRequested && parsedStatuses.length === 0) return resultWithDirty(0, [], []);
+    const statusSet =
+      statusesRequested
+        ? new Set<ThreadStatus>(parsedStatuses)
+        : requestedIDs === undefined
+          ? new Set<ThreadStatus>(["idle"])
+          : undefined;
 
-    const statusSet = new Set<ThreadStatus>(parsedStatuses);
     const cutoff =
       input.olderThanHours !== undefined &&
       Number.isFinite(input.olderThanHours) &&
@@ -673,9 +825,23 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
         : undefined;
     const threads = await store.listThreads(project.id);
     const matching = threads.filter(
-      (t) => statusSet.has(t.status) && (cutoff === undefined || t.updatedAt <= cutoff),
+      (t) =>
+        (requestedIDs === undefined || requestedIDs.has(t.id)) &&
+        (statusSet === undefined || statusSet.has(t.status)) &&
+        (cutoff === undefined || t.updatedAt <= cutoff),
     );
-    if (matching.length === 0) return { affected: 0, threadIDs: [] };
+    if (matching.length === 0) return resultWithDirty(0, [], []);
+
+    const canTouchThread = async (thread: ThreadRecord): Promise<boolean> => {
+      if (thread.status !== "working") return true;
+      if (!thread.sessionID) return false;
+      try {
+        const res = await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+        return res.interrupted === true;
+      } catch {
+        return false;
+      }
+    };
 
     const finishCleanup = async (ids: string[], eventReason: string): Promise<void> => {
       const idSet = new Set(ids);
@@ -689,9 +855,15 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
 
     if (mode === "delete") {
       const deletedIDs: string[] = [];
+      const dirtyIDs: string[] = [];
       for (const thread of matching) {
+        if (!(await canTouchThread(thread))) continue;
         if (thread.worktreeDirectory) {
-          await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
+          const removed = await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
+          if (!removed) {
+            dirtyIDs.push(thread.id);
+            continue;
+          }
         }
         if (input.removeSessions === true && thread.sessionID) {
           try {
@@ -704,27 +876,33 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
         deps.clearNotifyCooldown(thread.id);
         deletedIDs.push(thread.id);
       }
-      const affected = await store.deleteThreads(deletedIDs);
-      await finishCleanup(deletedIDs, "threads_deleted");
-      return { affected, threadIDs: deletedIDs };
+      const affected = deletedIDs.length > 0 ? await store.deleteThreads(deletedIDs) : 0;
+      if (deletedIDs.length > 0) await finishCleanup(deletedIDs, "threads_deleted");
+      return resultWithDirty(affected, deletedIDs, dirtyIDs);
     }
 
+    const eligible: ThreadRecord[] = [];
+    for (const thread of matching) {
+      if (await canTouchThread(thread)) eligible.push(thread);
+    }
+    if (eligible.length === 0) return resultWithDirty(0, [], []);
     const resolvedIDs: string[] = [];
     const subtitle = input.resolvedSubtitle ?? "Resuelto (limpieza)";
     const removedWorktreeByID = new Map<string, boolean>();
-    for (const thread of matching) {
+    for (const thread of eligible) {
       const removedWorktree = thread.worktreeDirectory
         ? await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory)
         : false;
       removedWorktreeByID.set(thread.id, removedWorktree);
     }
+    const eligibleIDs = new Set(eligible.map((thread) => thread.id));
     const resolved = await store.mutateThreads(
-      matching.map((thread) => thread.id),
+      eligible.map((thread) => thread.id),
       (current) => {
         const removedWorktree = removedWorktreeByID.get(current.id) ?? false;
-        if (!statusSet.has(current.status) || (cutoff !== undefined && current.updatedAt > cutoff)) {
-          return undefined;
-        }
+        if (!eligibleIDs.has(current.id)) return undefined;
+        if (statusSet !== undefined && !statusSet.has(current.status)) return undefined;
+        if (cutoff !== undefined && current.updatedAt > cutoff) return undefined;
         return {
           ...current,
           status: "resolved",
@@ -737,7 +915,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     );
     for (const updated of resolved) resolvedIDs.push(updated.id);
     if (resolvedIDs.length > 0) await finishCleanup(resolvedIDs, "threads_cleaned");
-    return { affected: resolvedIDs.length, threadIDs: resolvedIDs };
+    return resultWithDirty(resolvedIDs.length, resolvedIDs, []);
   };
 
   const snoozeThread = async (input: {
@@ -745,6 +923,15 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     durationMinutes: number;
     note?: string;
   }): Promise<ThreadRecord | undefined> => {
+    const existing = await store.getThread(input.threadID);
+    if (!existing) return undefined;
+    if (existing.status === "working" && existing.sessionID) {
+      try {
+        await ctx.session.interrupt({ sessionID: existing.sessionID, resume: false });
+      } catch {
+        /* Session may already be gone; snooze state still applies. */
+      }
+    }
     const now = nowMs();
     const note = input.note?.trim() || undefined;
     const subtitle = note

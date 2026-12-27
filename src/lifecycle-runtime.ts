@@ -212,7 +212,8 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
         try {
           await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
         } catch {
-          /* Session may be gone; still park the thread cleanly. */
+          // Do not mark the thread idle if the running session could not be interrupted.
+          continue;
         }
       }
       await store.mutateThread(thread.id, (current) =>
@@ -268,7 +269,9 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
     if (!project) return { deleted: false };
     const threads = await store.listThreads(projectID);
     for (const thread of threads) {
-      if (thread.sessionID && thread.status === "working") {
+      const shouldInterrupt =
+        thread.status === "working" || thread.status === "waiting_on_you" || thread.status === "snoozed";
+      if (thread.sessionID && shouldInterrupt) {
         try {
           await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
         } catch {

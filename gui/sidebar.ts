@@ -319,7 +319,7 @@ export function registerSidebarSlot(
       void app.getSidebarVersion?.();
       return view.Memo(
         "sidebar-projects",
-        `${projectsDigest}:${totalWaiting}:${activeProjectId ?? ""}`,
+        `${projectsDigest}:${totalWaiting}:${activeProjectId ?? ""}:${archivedProjectsOpen ? 1 : 0}`,
         () =>
           ui.col({ w: "full", px: 8, py: 6, gap: 2 }, [
             ui.row({ w: "full", align: "center", justify: "between", px: 4, pb: 2 }, [

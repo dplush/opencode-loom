@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildProjectHandoffMarkdown } from "./handoff.ts";
+import { canonicalPath } from "./paths.ts";
 import { deriveThreadTransitionFromPr, fetchPrInfo, parseGhPrViewOutput } from "./pr-watcher.ts";
 import {
   buildFanInContext,
@@ -317,8 +318,8 @@ test("[queue] normalizeRepoFilePath covers POSIX, Windows drive, UNC, root slash
     "/repos/alpha/src/nested/file.ts",
   );
   // Absolute paths ignore baseDir (including cross-OS baseDir combinations)
-  assert.equal(normalizeRepoFilePath("/etc/hosts", "/repos/alpha"), "/etc/hosts");
-  assert.equal(normalizeRepoFilePath("/etc/hosts", "C:\\Repos\\Alpha"), "/etc/hosts");
+  assert.equal(normalizeRepoFilePath("/etc/hosts", "/repos/alpha"), canonicalPath("/etc/hosts"));
+  assert.equal(normalizeRepoFilePath("/etc/hosts", "C:\\Repos\\Alpha"), canonicalPath("/etc/hosts"));
   assert.equal(
     normalizeRepoFilePath("D:\\Other\\File.ts", "/repos/alpha"),
     "d:/other/file.ts",

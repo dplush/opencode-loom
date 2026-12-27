@@ -2,6 +2,7 @@ import { makeId } from "./server-helpers.ts";
 import {
   applySetupRecommendationsToProject,
   buildSuggestedThreadRecords,
+  selectEnabledRecommendationIndices,
   type SetupRecommendationInput,
   type SuggestedThreadInput,
 } from "./suggestions.ts";
@@ -189,14 +190,26 @@ export function createSuggestionRuntime(deps: SuggestionRuntimeDeps) {
     enabledIndices?: readonly number[],
   ): Promise<ProjectRecord | undefined> => {
     const now = nowMs();
-    return persistProject(projectID, "setup_applied", (project) => {
+    const existing = await store.getProject(projectID);
+    if (!existing) return undefined;
+    const pending = existing.setupRecommendations ?? [];
+    if (selectEnabledRecommendationIndices(pending, enabledIndices).length === 0) {
+      return existing;
+    }
+    let appliedChange = false;
+    const updated = await store.mutateProject(projectID, (project) => {
       const recommendations = project.setupRecommendations ?? [];
-      if (recommendations.length === 0) return project;
-      return {
-        ...applySetupRecommendationsToProject(project, recommendations, enabledIndices),
-        updatedAt: now,
-      };
+      const applied = applySetupRecommendationsToProject(project, recommendations, enabledIndices);
+      if (applied === project) return project;
+      appliedChange = true;
+      return { ...applied, updatedAt: now };
     });
+    if (!updated) return undefined;
+    if (appliedChange) {
+      await syncCoordinatorContext(projectID);
+      await emitChange(projectID, "setup_applied");
+    }
+    return updated;
   };
 
   const dismissSetupRecommendations = async (

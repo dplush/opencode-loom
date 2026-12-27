@@ -1,6 +1,7 @@
 import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { formatPrBadgeText, formatRelativeTime, statusIcon } from "./format";
+import { missionControlBodyMode } from "./mission-control-state";
 import type {
   AttentionThreadItem,
   MissionControlCallbacks,
@@ -346,6 +347,45 @@ export function renderMissionControlView(
       item.thread.status !== "ready_for_review",
   );
   const totalAttention = overview.attentionThreads.length;
+  const bodyMode = missionControlBodyMode(state);
+  const errorMessage = state.error;
+  const errorBanner = errorMessage
+    ? ui.frame(
+        {
+          key: "mc-error-banner",
+          direction: "row",
+          w: "full",
+          px: 10,
+          py: 8,
+          gap: 8,
+          radius: 6,
+          align: "center",
+          justify: "between",
+          fill: "status-danger-bg",
+          border: "border-weak",
+          borderWidth: 1,
+        },
+        [
+          ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
+            ui.icon("circle-exclamation", { size: 13, tone: "danger", shrink: false }),
+            ui.text(errorMessage, {
+              size: 11,
+              color: "text-strong",
+              wrap: true,
+              grow: 1,
+              shrink: true,
+              minW: 0,
+            }),
+          ]),
+          ui.button({
+            text: "Reintentar",
+            size: "small",
+            variant: "outline",
+            onPress: view.Handler(() => callbacks.onRefresh()),
+          }),
+        ],
+      )
+    : null;
 
   return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
     // ZONE 1: Fixed header
@@ -415,54 +455,20 @@ export function renderMissionControlView(
         gap: 14,
       },
       [
-        ...(state.error
-          ? [
-              ui.frame(
-                {
-                  key: "mc-error-banner",
-                  direction: "row",
-                  w: "full",
-                  px: 10,
-                  py: 8,
-                  gap: 8,
-                  radius: 6,
-                  align: "center",
-                  justify: "between",
-                  fill: "status-danger-bg",
-                  border: "border-weak",
-                  borderWidth: 1,
-                },
-                [
-                  ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
-                    ui.icon("circle-exclamation", { size: 13, tone: "danger", shrink: false }),
-                    ui.text(state.error, {
-                      size: 11,
-                      color: "text-strong",
-                      wrap: true,
-                      grow: 1,
-                      shrink: true,
-                      minW: 0,
-                    }),
-                  ]),
-                  ui.button({
-                    text: "Reintentar",
-                    size: "small",
-                    variant: "outline",
-                    onPress: view.Handler(() => callbacks.onRefresh()),
-                  }),
-                ],
-              ),
-            ]
-          : []),
-
-        ...(state.loading && !state.overview
-          ? [
-              ui.row({ w: "full", align: "center", gap: 8, py: 12 }, [
-                ui.loader({ size: 14 }),
-                ui.text("Cargando Mission Control...", TEXT_HINT),
-              ]),
-            ]
+        ...(bodyMode === "error-only"
+          ? errorBanner
+            ? [errorBanner]
+            : []
           : [
+              ...(errorBanner ? [errorBanner] : []),
+              ...(state.loading && !state.overview
+                ? [
+                    ui.row({ w: "full", align: "center", gap: 8, py: 12 }, [
+                      ui.loader({ size: 14 }),
+                      ui.text("Cargando Mission Control...", TEXT_HINT),
+                    ]),
+                  ]
+                : [
               // Global metrics chips
               ui.col({ w: "full", gap: 6 }, [
                 ui.text("Resumen global", LABEL_MUTED),
@@ -647,6 +653,7 @@ export function renderMissionControlView(
                     )),
               ]),
             ]),
+          ]),
       ],
     ),
   ]);

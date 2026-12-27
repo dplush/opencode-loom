@@ -93,11 +93,28 @@ export interface ArtifactLike {
   createdAt?: number;
 }
 
+export interface MemoryLike {
+  key: string;
+  content: string;
+  updatedAt?: number;
+}
+
+export interface ContextItemLike {
+  id: string;
+  kind: string;
+  label: string;
+  target: string;
+}
+
 export interface SuggestionLike {
   id: string;
   title: string;
   tier?: string;
   isolate?: boolean;
+  reason?: string;
+  prompt?: string;
+  model?: string;
+  dependsOn?: string[];
 }
 
 export interface SetupRecommendationLike {
@@ -112,6 +129,20 @@ export interface CrossApprovalLike {
   kind: string;
   sourceProjectName: string;
   createdAt: number;
+  sourceProjectID?: string;
+  targetProjectID?: string;
+  targetProjectName?: string;
+  message?: string;
+  action?: string;
+  threadID?: string;
+  threadTitle?: string;
+  newTitle?: string;
+}
+
+export interface ModelTiersLike {
+  fast?: string;
+  standard?: string;
+  heavy?: string;
 }
 
 export interface ProjectLike {
@@ -119,10 +150,40 @@ export interface ProjectLike {
   name: string;
   paused: boolean;
   archived?: boolean;
+  goal?: string;
+  directory?: string;
+  instructions?: string;
+  coordinatorModel?: unknown;
+  threadModel?: unknown;
+  modelTiers?: ModelTiersLike;
+  notifications?: string;
   artifacts: ArtifactLike[];
+  memory?: readonly unknown[];
+  contextItems?: readonly unknown[];
   suggestedThreads?: SuggestionLike[];
   setupRecommendations?: SetupRecommendationLike[];
   pendingCrossProjectApprovals?: CrossApprovalLike[];
+}
+
+export interface AutomationItemLike {
+  id: string;
+  name: string;
+  status: string;
+  triggerLabel: string;
+  prompt: string;
+  nextDueAt?: string;
+  lastRunAt?: string;
+  lastOutcome?: string;
+  runCount?: number;
+}
+
+export interface AutomationsStateLike {
+  loading: boolean;
+  loaded: boolean;
+  disabled: boolean;
+  disabledReason: string | null;
+  error: string | null;
+  items: readonly AutomationItemLike[];
 }
 
 export interface ProjectSummaryLike {
@@ -245,27 +306,97 @@ export function timelinePendingDigest(
   return hashText(parts.join("|"));
 }
 
+function modelRefDigest(value: unknown): string {
+  if (typeof value === "string") return hashText(value);
+  if (typeof value !== "object" || value === null) return "";
+  return hashText(JSON.stringify(value));
+}
+
+function readField(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [entryKey, entryValue] of Object.entries(value)) {
+    if (entryKey === key) return entryValue;
+  }
+  return undefined;
+}
+
+function readFieldText(value: unknown, key: string): string {
+  const raw = readField(value, key);
+  return typeof raw === "string" ? raw : raw === undefined || raw === null ? "" : String(raw);
+}
+
 export function listProjectDigest(project: ProjectLike): string {
-  const artifacts = project.artifacts.map((a) => `${a.id}:${a.title}:${a.path}`).join(",");
+  const artifacts = project.artifacts
+    .map((a) => `${a.id}:${hashText(a.title)}:${hashText(a.path)}:${hashText(a.summary ?? "")}:${a.createdAt ?? ""}`)
+    .join(",");
+  const memory = (project.memory ?? [])
+    .map(
+      (m) =>
+        `${readFieldText(m, "key")}:${hashText(readFieldText(m, "content"))}:${readFieldText(m, "updatedAt")}`,
+    )
+    .join(",");
+  const contextItems = (project.contextItems ?? [])
+    .map(
+      (c) =>
+        `${readFieldText(c, "id")}:${readFieldText(c, "kind")}:${hashText(readFieldText(c, "label"))}:${hashText(readFieldText(c, "target"))}`,
+    )
+    .join(",");
   const suggestions = (project.suggestedThreads ?? [])
-    .map((s) => `${s.id}:${s.title}:${s.tier ?? ""}:${s.isolate ? 1 : 0}`)
+    .map(
+      (s) =>
+        `${s.id}:${hashText(s.title)}:${s.tier ?? ""}:${s.isolate ? 1 : 0}:${hashText(s.reason ?? "")}:${hashText(s.prompt ?? "")}:${hashText(s.model ?? "")}:${hashText((s.dependsOn ?? []).join(","))}`,
+    )
     .join(",");
   const setup = (project.setupRecommendations ?? [])
-    .map((r) => `${r.kind}:${r.label}:${r.value}:${r.enabled === false ? 0 : 1}`)
+    .map((r) => `${r.kind}:${hashText(r.label)}:${hashText(r.value)}:${r.enabled === false ? 0 : 1}`)
     .join(",");
   const approvals = (project.pendingCrossProjectApprovals ?? [])
-    .map((a) => `${a.id}:${a.kind}:${a.sourceProjectName}:${a.createdAt}`)
+    .map(
+      (a) =>
+        `${a.id}:${a.kind}:${hashText(a.sourceProjectName)}:${a.createdAt}:${a.sourceProjectID ?? ""}:${a.targetProjectID ?? ""}:${hashText(a.targetProjectName ?? "")}:${hashText(a.message ?? "")}:${a.action ?? ""}:${a.threadID ?? ""}:${hashText(a.threadTitle ?? "")}:${hashText(a.newTitle ?? "")}`,
+    )
     .join(",");
+  const tiers = project.modelTiers
+    ? `${hashText(project.modelTiers.fast ?? "")}:${hashText(project.modelTiers.standard ?? "")}:${hashText(project.modelTiers.heavy ?? "")}`
+    : "";
   return [
     project.id,
-    project.name,
+    hashText(project.name),
     project.paused ? 1 : 0,
     project.archived ? 1 : 0,
+    hashText(project.goal ?? ""),
+    hashText(project.instructions ?? ""),
+    hashText(project.directory ?? ""),
+    project.notifications ?? "",
+    modelRefDigest(project.coordinatorModel),
+    modelRefDigest(project.threadModel),
+    tiers,
     artifacts,
+    memory,
+    contextItems,
     suggestions,
     setup,
     approvals,
   ].join("~");
+}
+
+export function automationsDigest(state: AutomationsStateLike): string {
+  const items = state.items
+    .map(
+      (item) =>
+        `${item.id}:${hashText(item.name)}:${item.status}:${hashText(item.triggerLabel)}:${hashText(item.prompt)}:${item.nextDueAt ?? ""}:${item.lastRunAt ?? ""}:${hashText(item.lastOutcome ?? "")}:${item.runCount ?? ""}`,
+    )
+    .join(",");
+  return hashText(
+    [
+      state.loading ? 1 : 0,
+      state.loaded ? 1 : 0,
+      state.disabled ? 1 : 0,
+      hashText(state.disabledReason ?? ""),
+      hashText(state.error ?? ""),
+      items,
+    ].join("~"),
+  );
 }
 
 export function homeProjectsDigest(projects: ProjectSummaryLike[]): string {
@@ -615,10 +746,11 @@ export interface DetailCardsKeyInput {
   sessionId: string;
   permissionsDigest: string;
   formsDigest: string;
+  pendingPermissionBusy?: string;
 }
 
 export function detailCardsKey(input: DetailCardsKeyInput): string {
-  return `${input.threadId}|${input.sessionId}|${input.permissionsDigest}|${input.formsDigest}`;
+  return `${input.threadId}|${input.sessionId}|${input.permissionsDigest}|${input.formsDigest}|${input.pendingPermissionBusy ?? ""}`;
 }
 
 export interface DetailChangesKeyInput {

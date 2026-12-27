@@ -16,15 +16,18 @@ Repository guide and engineering rules for `opencode-loom`.
 - `src/rpc-sanitize.ts` — Recursive strict-JSON sanitizer (`stripUndefinedJson`, `assertStrictJsonValue`) preventing Effect Schema `Expected JSON value` errors.
 - `src/fsm.ts` — Pure thread lifecycle FSM (transitions + side effects).
 - `src/forms.ts` — Pure pending-form enrichment and appearance text normalization.
+- `src/cross-project.ts`, `src/suggestions.ts`, `src/suggestions-runtime.ts` — Cross-project approvals/messaging/manage service, suggested-thread and setup-recommendation parsing/apply helpers, and the suggestion runtime.
+- `src/lifecycle.ts`, `src/lifecycle-runtime.ts` — Pure archive/notification/rate-limit patch helpers and project archive/restart runtime.
+- `src/tools-suggestions.ts`, `src/rpc-handlers-suggestions.ts` — Coordinator tools and RPC handlers for suggested threads and setup recommendations.
 - `src/store.ts` — Atomic JSON state persistence (`~/.config/opencode/opencode-projects-state.json`) with O(1) NTFS-backed cache, Windows `EPERM` retry, and `ENOENT`-only empty fallback.
 - `src/server-{helpers,timeline,usage}.ts` — Extracted helpers, `gh pr` command gate/PR URL extraction, timeline/checklist extraction, and token/USD usage aggregation + notification batcher.
 - `src/queue.ts`, `src/security.ts`, `src/pr-watcher.ts`, `src/handoff.ts` — Concurrency queue/dependencies/fan-in/collisions, path & role security + secret redaction, PR watcher, and `HANDOFF.md` export.
 - `src/prompts.ts` — System prompts and `<context>` builders for `project-coordinator` and `project-worker`.
 - `src/types.ts` — Domain types (`ProjectRecord`, `ThreadRecord`, `ModelTier`, `TokenCostSummary`, `ThreadTodoItem`, etc.).
 - `src/tui.ts` — OpenCode TUI companion (`./tui`).
-- `src/*.test.ts` — Native `node:test` suites (**115 tests**): unit/integration (`store`, `prompts`, `index`, `v04`–`v10`, `server-modules`), exhaustive BFS model checker (`model-checker.test.ts`, 24 tests), property-based (`property.test.ts`, 450 ops + 2,000-thread benchmark), simulation (`simulation.test.ts`), mutation gap tests (`mutation-gaps.test.ts`), AST GUI contract gate (`gui-contract.test.ts`), and the permanent 1000-line module gate (`file-length.test.ts`).
-- `scripts/mutation-test.mjs` — Mutation testing runner enforcing `--min-score 90` (currently **94.24%**).
-- `gui/plugin.toml` — OpenCode Desktop (Rune) GUI plugin manifest (`version = "0.10.0"`, `contract = "1.23"`).
+- `src/*.test.ts` — Native `node:test` suites (run `pnpm test` for the current total): unit/integration (`store`, `prompts`, `index`, `v04`–`v11`, `server-modules`), bounded BFS model checker (`model-checker.test.ts`, asserts exploration is not truncated), property-based (`property.test.ts`, 450 ops + 2,000-thread benchmark), simulation (`simulation.test.ts`), mutation gap tests (`mutation-gaps.test.ts`), version regression suites (`v011-*.test.ts`, `v012-tests.test.ts`), AST GUI contract gate (`gui-contract.test.ts`), and the permanent 1000-line module gate (`file-length.test.ts`).
+- `scripts/mutation-test.mjs` — Mutation testing runner enforcing `--min-score 90` across the targeted server modules (`security`, `queue`, `pr-watcher`, `handoff`, `fsm`, `rpc-sanitize`, `forms`, `suggestions`, `cross-project`, `server-usage`, `notify`, `lifecycle`). It reports the platform, raw vs. gated score, and classifies equivalent/platform-masked survivors instead of counting them as gaps.
+- `gui/plugin.toml` — OpenCode Desktop (Rune) GUI plugin manifest (`contract = "1.23"`, version aligned with `package.json` at release time).
 - `gui/init.ts` — Rune GUI entrypoint wiring services, persistent prefs, reactive signals, taskbar badge, and delegating to `init-commands.ts`, `init-events.ts`, and `init-slots.ts`.
 - `gui/init-{commands,events,slots}.ts` — Window commands/shortcuts/slash commands, host event subscriptions (incremental patches, streaming deltas), and UI slot registration.
 - `gui/rpc-bridge.ts` — RPC transport, live state maps, transient reload retries, and `server-rpc` revocation recovery (**Abrir Ajustes** CTA).
@@ -41,7 +44,7 @@ Always run before committing:
 pnpm run check
 ```
 
-(`pnpm run typecheck && pnpm run typecheck:gui && pnpm test` — **115 tests**).
+(`pnpm run typecheck && pnpm run typecheck:gui && pnpm test`).
 
 When changing orchestration, FSM, store, queue, security, or RPC logic, also run the formal verification gate:
 
@@ -49,7 +52,7 @@ When changing orchestration, FSM, store, queue, security, or RPC logic, also run
 pnpm run verify:formal
 ```
 
-(`pnpm run check && node scripts/mutation-test.mjs --min-score 90`, covering the BFS model checker and maintaining a **94%+** mutation score — currently **94.24%**).
+(`pnpm run check && node scripts/mutation-test.mjs --min-score 90`, maintaining a gated mutation score of at least **90%** across the targeted modules; run the runner for the current score and its equivalent/platform classifications).
 
 ## Workflow & Git Rules
 

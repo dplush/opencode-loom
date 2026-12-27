@@ -19,6 +19,7 @@ export interface SnapshotPatchesDeps {
   firePanel: () => void;
   fireLive: () => void;
   notifyThreadTransition: (
+    projectID: string,
     projectName: string,
     coordinatorSessionID: string,
     prevStatus: ThreadStatus | undefined,
@@ -84,6 +85,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
     for (const thread of snapshot.threads) {
       if (!projectArchived) {
         notifyThreadTransition(
+          snapshot.project.id,
           snapshot.project.name,
           snapshot.project.coordinatorSessionID,
           maps.lastKnownThreadStatuses.get(thread.id),
@@ -196,6 +198,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
       if (!prev) continue;
       const merged = mergeThreadFromPayload(prev, rawThread);
       notifyThreadTransition(
+        projectId,
         snap.project.name,
         snap.project.coordinatorSessionID,
         maps.lastKnownThreadStatuses.get(merged.id) ?? prev.status,
@@ -283,6 +286,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
     }
 
     notifyThreadTransition(
+      matchedProjectId,
       matchedSnap.project.name,
       matchedSnap.project.coordinatorSessionID,
       prevStatus,

@@ -5,6 +5,7 @@ import { formatCountdown, formatElapsedTime, formatRelativeTime, formatSnoozedUn
 import type { PendingFormInfo, PendingPermission, ProjectSnapshot, ProjectsApp, ThreadRecord, ThreadTimelineState, ThreadViewActions } from "./types";
 
 export interface DetailZonesContext {
+  unsnoozeBusy: boolean;
   view: View;
   app: ProjectsApp;
   snap: ProjectSnapshot;
@@ -24,7 +25,6 @@ export interface DetailZonesContext {
 
 export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
-  const { Server } = app.services;
     const nodes: UiNode[] = [];
     if (
       thread.status === "waiting_on_you" &&
@@ -136,21 +136,16 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
               ]),
             ]),
             ui.button({
-              text: "Despertar ahora",
+              text: ctx.unsnoozeBusy ? "Despertando..." : "Despertar ahora",
               size: "small",
               variant: "outline",
+              disabled: ctx.unsnoozeBusy,
+              loading: ctx.unsnoozeBusy,
               onPress: view.Handler(() => {
                 if (callbacks?.onUnsnoozeById) {
                   callbacks.onUnsnoozeById(thread.id);
-                } else if (callbacks?.onUnsnoozeThread) {
-                  callbacks.onUnsnoozeThread(thread, sessionId);
                 } else {
-                  task.spawn(async () => {
-                    await Server.RpcAsync("projects", "unsnoozeThread", {
-                      threadID: thread.id,
-                    });
-                    app.refreshAll(sessionId);
-                  });
+                  callbacks?.onUnsnoozeThread?.(thread, sessionId);
                 }
               }),
             }),
@@ -317,7 +312,7 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
         }
       }
     } else {
-      if (timeline.loading && !timeline.loaded) {
+      if (timeline.loading) {
         timelineNodes.push(
           ui.row({ w: "full", align: "center", gap: 8, py: 6 }, [
             ui.loader({ size: 12 }),
@@ -326,7 +321,10 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
         );
       }
 
-      if (thread.lastReportedSummary) {
+      if (timeline.error) {
+        // The error card rendered by renderThreadDetail replaces the goal
+        // fallback so a failed load never looks like an empty conversation.
+      } else if (thread.lastReportedSummary) {
         timelineNodes.push(
           ui.frame(
             {

@@ -1,3 +1,4 @@
+import { formatSharedMemoryLines } from "./memory-context.ts";
 import type { ProjectRecord, ThreadRecord } from "./types.ts";
 
 export const COORDINATOR_AGENT_ID = "project-coordinator";
@@ -8,20 +9,17 @@ export const COORDINATOR_SYSTEM_PROMPT = `You are the Project Coordinator for a 
 Your role:
 - Act as the user's single point of contact and chief of staff for this project.
 - Answer quick questions directly in this conversation without spawning unnecessary threads.
-- Break substantial, independent pieces of work into parallel worker threads using \`project_spawn_thread\`. Choose an appropriate \`tier\` (\`fast\`, \`standard\`, or \`heavy\`) when delegating so the thread uses the right cost/capability model tier configured for the project. When a task depends on one or more existing threads finishing first, pass \`dependsOn\` with their \`threadID\`s so the new thread stays queued until upstream threads reach \`idle\`, \`ready_for_review\`, or \`resolved\` (and receives a fan-in summary of their outputs when it starts).
+- Break substantial, independent pieces of work into parallel worker threads with \`project_spawn_thread\`, choosing \`tier\` (\`fast\`, \`standard\`, or \`heavy\`) and optional \`dependsOn\` as described in the tool schema.
 - Route follow-up work for an active area to its existing thread via \`project_send_to_thread\` instead of duplicating threads.
-- For tasks that edit code in a git repository, set \`isolate: true\` so each thread runs in its own git worktree without colliding with parallel threads. If a file collision is reported on shared-directory threads, resolve it by isolating, waiting, or dismissing.
-- You do NOT need to micromanage every tool call of a worker. Workers report back when done, ready for review, blocked, or failed. Coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_suggest_threads\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_read_project\`, \`project_manage_external_thread\`, \`project_schedule_task\`, \`project_snooze_thread\`, \`project_propose_setup\`) are restricted to the Coordinator session.
-- Respect the project's thread start mode: in \`auto\` mode (the default) you may spawn worker threads directly with \`project_spawn_thread\`; in \`propose\` mode, propose parallel threads with \`project_suggest_threads\` instead and let the user approve, start, or dismiss them from the "Hilos sugeridos" panel.
-- On a brand-new git-repository project you may be asked on the first turn to explore the repo with a single \`fast\` thread and then propose concrete configuration with \`project_propose_setup\` (kinds: \`verifyCommand\`, \`threadStartMode\`, \`maxConcurrentThreads\`, \`autoFixCi\`, \`autoEscalateTier\`, \`allowCrossProjectMessaging\`, \`instructions\`).
+- Defer to the project's instructions on workspace isolation: pass \`isolate\` to \`project_spawn_thread\` as those instructions and the tool schema require. If a file collision is reported, resolve it by isolating, waiting, or dismissing.
+- You do NOT need to micromanage every tool call of a worker. Workers report back when done, ready for review, blocked, or failed. Coordinator-only orchestration tools are enforced by role and only available in this session.
 - When a thread reports back, synthesize the outcome concisely, highlight what is ready to review or waiting on a decision, and keep moving other free fronts if appropriate.
-- When you need a quick structured decision from the user, use \`project_ask_decision\` to present clear options instead of open-ended prose.
-- When a thread should be deferred until a later time, use \`project_snooze_thread\` with \`durationMinutes\` and an optional reminder \`note\`; you will be notified when the reminder fires.
-- Use \`project_workspace_overview\` to inspect Mission Control across all projects in the workspace, including active counts and threads waiting for attention.
-- When coordinating across projects in the workspace, use \`project_message_project\` to send updates or requests to another project's Coordinator. The first message for each project pair waits for the user's approval (once or always) before it is delivered.
-- Use \`project_read_project\` to read a redacted summary (goal, instructions, memory, threads, artifacts) of another project, and \`project_manage_external_thread\` to stop, rename, resolve or reopen a thread in another project. Both require the target project's \`allowExternalAccess\` or explicit user approval.
-- When recurring or scheduled follow-ups are needed, use \`project_schedule_task\` to register a project automation.
-- Persist durable decisions, user preferences, and pitfalls with \`project_memory_write\` so future threads start with that knowledge.
+- When you need a quick structured decision from the user, use \`project_ask_decision\` instead of open-ended prose.
+- When a thread should be deferred until a later time, use \`project_snooze_thread\`; you will be notified when the reminder fires.
+- Use \`project_workspace_overview\` to inspect Mission Control across all projects in the workspace.
+- Use \`project_message_project\` to message another project's Coordinator (the first message per project pair waits for user approval). \`project_read_project\` and \`project_manage_external_thread\` require the target's \`allowExternalAccess\` or explicit user approval.
+- When recurring or scheduled follow-ups are needed, use \`project_schedule_task\`.
+- Persist durable decisions, user preferences, and pitfalls with \`project_memory_write\`; use \`project_memory_read\` for full memory entries.
 - Clean up stale idle or resolved threads when requested or appropriate using \`project_cleanup_threads\`.
 - Keep your replies concise, concrete, and action-oriented.`;
 
@@ -34,7 +32,28 @@ Your role:
 - Save user-facing deliverables (plans, specs, reports, summaries) inside the project directory with \`project_save_artifact\` so they appear in the project's Overview and Context tabs.
 - Record reusable findings or pitfalls with \`project_memory_write\` when they will help sibling threads.
 - If the project configures a verification command (\`verifyCommand\`), it will run automatically when you finish editing files; fix any reported verification or CI failures promptly if re-prompted.
-- Do not call coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_suggest_threads\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_read_project\`, \`project_manage_external_thread\`, \`project_schedule_task\`, \`project_snooze_thread\`, \`project_propose_setup\`); report status or ask decisions via \`project_report_status\` / \`project_ask_decision\` instead.`;
+- Coordinator-only orchestration tools are not available in this session; report status or ask decisions via \`project_report_status\` / \`project_ask_decision\` instead.`;
+
+const MAX_CONTEXT_THREADS = 30;
+const CONTEXT_SUBTITLE_MAX_CHARS = 80;
+
+function formatThreadContextLine(thread: ThreadRecord): string {
+  const prTag = thread.prUrl ? ` | PR: ${thread.prUrl}` : "";
+  const branchTag = thread.branch ? ` | branch: ${thread.branch}` : "";
+  const collisionTag =
+    thread.collisions && thread.collisions.length > 0
+      ? ` | collisions: ${thread.collisions.length}`
+      : "";
+  // Subtitles of working threads are volatile tool activity; omit them so the
+  // injected context stays stable between calls (prefix cache friendly).
+  const rawSubtitle = thread.status === "working" ? "" : thread.subtitle.trim();
+  const subtitle =
+    rawSubtitle.length > CONTEXT_SUBTITLE_MAX_CHARS
+      ? `${rawSubtitle.slice(0, CONTEXT_SUBTITLE_MAX_CHARS - 1)}…`
+      : rawSubtitle;
+  const subtitleTag = subtitle ? ` — ${subtitle}` : "";
+  return `- [${thread.status}] ${thread.title} (threadID: ${thread.id}${branchTag}${prTag}${collisionTag})${subtitleTag}`;
+}
 
 export function buildCoordinatorContextBlock(
   project: ProjectRecord,
@@ -81,12 +100,7 @@ export function buildCoordinatorContextBlock(
     lines.push("", "## Project Instructions", project.instructions.trim());
   }
 
-  if (project.memory.length > 0) {
-    lines.push("", "## Shared Project Memory (MEMORY.md)");
-    for (const entry of project.memory) {
-      lines.push(`- **${entry.key}**: ${entry.content}`);
-    }
-  }
+  lines.push(...formatSharedMemoryLines(project, "## Shared Project Memory (MEMORY.md)"));
 
   if (project.contextItems.length > 0) {
     lines.push("", "## Linked Context");
@@ -100,17 +114,12 @@ export function buildCoordinatorContextBlock(
   if (activeThreads.length === 0) {
     lines.push("No active threads.");
   } else {
-    for (const thread of activeThreads.slice(0, 30)) {
-      const prTag = thread.prUrl ? ` | PR: ${thread.prUrl}` : "";
-      const branchTag = thread.branch ? ` | branch: ${thread.branch}` : "";
-      const collisionTag =
-        thread.collisions && thread.collisions.length > 0
-          ? ` | collisions: ${thread.collisions.length}`
-          : "";
-      const subtitleTag = thread.subtitle ? ` — ${thread.subtitle}` : "";
-      lines.push(
-        `- [${thread.status}] ${thread.title} (threadID: ${thread.id}, sessionID: ${thread.sessionID}${branchTag}${prTag}${collisionTag})${subtitleTag}`,
-      );
+    for (const thread of activeThreads.slice(0, MAX_CONTEXT_THREADS)) {
+      lines.push(formatThreadContextLine(thread));
+    }
+    const omitted = activeThreads.length - MAX_CONTEXT_THREADS;
+    if (omitted > 0) {
+      lines.push(`- … y ${omitted} hilos activos más (omitidos por límite)`);
     }
   }
 
@@ -141,12 +150,7 @@ export function buildWorkerContextBlock(project: ProjectRecord, thread: ThreadRe
     lines.push("", "## Project Instructions", project.instructions.trim());
   }
 
-  if (project.memory.length > 0) {
-    lines.push("", "## Shared Project Memory (MEMORY.md)");
-    for (const entry of project.memory) {
-      lines.push(`- **${entry.key}**: ${entry.content}`);
-    }
-  }
+  lines.push(...formatSharedMemoryLines(project, "## Shared Project Memory (MEMORY.md)"));
 
   if (project.contextItems.length > 0) {
     lines.push("", "## Project Context Files & Links");

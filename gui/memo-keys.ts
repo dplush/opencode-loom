@@ -457,6 +457,7 @@ export interface DetailHeaderKeyInput {
   changesLabel: string;
   busyDeleting: boolean;
   prDigest: string;
+  actionBusy: string;
 }
 
 export function detailHeaderKey(input: DetailHeaderKeyInput): string {
@@ -470,6 +471,7 @@ export function detailHeaderKey(input: DetailHeaderKeyInput): string {
     input.changesLabel,
     input.busyDeleting ? 1 : 0,
     input.prDigest,
+    input.actionBusy,
   ].join("|");
 }
 
@@ -478,6 +480,7 @@ export interface DetailMessagesKeyInput {
   messagesSignature: string;
   loading: boolean;
   loaded: boolean;
+  error: string;
   hasStreamingText: boolean;
   lastReportedSummary: string;
   goal: string;
@@ -490,10 +493,27 @@ export function detailMessagesKey(input: DetailMessagesKeyInput): string {
     input.messagesSignature,
     input.loading ? 1 : 0,
     input.loaded ? 1 : 0,
+    hashText(input.error),
     input.hasStreamingText ? 1 : 0,
     hashText(input.lastReportedSummary),
     hashText(input.goal),
     input.dayTimeLabel,
+  ].join("|");
+}
+
+export interface DetailErrorKeyInput {
+  threadId: string;
+  error: string;
+  loading: boolean;
+  hasMessages: boolean;
+}
+
+export function detailErrorKey(input: DetailErrorKeyInput): string {
+  return [
+    input.threadId,
+    hashText(input.error),
+    input.loading ? 1 : 0,
+    input.hasMessages ? 1 : 0,
   ].join("|");
 }
 
@@ -536,6 +556,7 @@ export interface DetailComposerKeyInput {
   shortModelLabel: string;
   busyModel: boolean;
   prDigest: string;
+  actionBusy: string;
 }
 
 export function detailComposerKey(input: DetailComposerKeyInput): string {
@@ -551,6 +572,7 @@ export function detailComposerKey(input: DetailComposerKeyInput): string {
     input.shortModelLabel,
     input.busyModel ? 1 : 0,
     input.prDigest,
+    input.actionBusy,
   ].join("|");
 }
 
@@ -567,6 +589,7 @@ export interface DetailBannersKeyInput {
   todosDigest: string;
   permissionsCount: number;
   formsCount: number;
+  actionBusy: string;
 }
 
 export function detailBannersKey(input: DetailBannersKeyInput): string {
@@ -583,6 +606,7 @@ export function detailBannersKey(input: DetailBannersKeyInput): string {
     input.todosDigest,
     input.permissionsCount,
     input.formsCount,
+    input.actionBusy,
   ].join("|");
 }
 

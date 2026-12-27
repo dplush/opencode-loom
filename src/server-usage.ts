@@ -243,13 +243,16 @@ export class ThreadNotificationBatcher {
       return;
     }
 
-    if (bucket.timer === undefined) {
-      const timer = setTimeout(() => {
-        void this.flushProject(notification.projectID);
-      }, this.#windowMs);
-      timer.unref?.();
-      bucket.timer = timer;
+    // Trailing debounce: every new notification restarts the window so a
+    // cascade of thread completions lands in a single digest.
+    if (bucket.timer !== undefined) {
+      clearTimeout(bucket.timer);
     }
+    const timer = setTimeout(() => {
+      void this.flushProject(notification.projectID);
+    }, this.#windowMs);
+    timer.unref?.();
+    bucket.timer = timer;
   }
 
   pendingCount(projectID?: string): number {

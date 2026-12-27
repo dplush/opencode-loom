@@ -30,7 +30,7 @@ const TARGETS = [
   {
     name: "security",
     file: "src/security.ts",
-    testFiles: ["src/v07.test.ts", "src/mutation-gaps.test.ts"],
+    testFiles: ["src/v07.test.ts", "src/mutation-gaps.test.ts", "src/v012-tests.test.ts"],
     testNamePattern: "security\\.ts|handoff\\.ts|\\[security\\]",
   },
   {
@@ -57,7 +57,278 @@ const TARGETS = [
     testFiles: ["src/model-checker.test.ts"],
     testNamePattern: "\\[fsm\\]",
   },
+  {
+    name: "rpc-sanitize",
+    file: "src/rpc-sanitize.ts",
+    testFiles: ["src/property.test.ts", "src/v012-tests.test.ts"],
+    testNamePattern: "rpc-sanitize",
+  },
+  {
+    name: "forms",
+    file: "src/forms.ts",
+    testFiles: ["src/v09.test.ts", "src/v012-tests.test.ts"],
+    testNamePattern: "v0\\.9 forms|\\[forms\\]",
+  },
+  {
+    name: "suggestions",
+    file: "src/suggestions.ts",
+    testFiles: ["src/v011-suggestions.test.ts", "src/v012-tests.test.ts"],
+    testNamePattern: "suggestions:|\\[suggestions\\]",
+  },
+  {
+    name: "cross-project",
+    file: "src/cross-project.ts",
+    testFiles: ["src/v011-cross.test.ts", "src/v012-tests.test.ts"],
+    testNamePattern: "v0\\.11 cross|\\[cross\\]",
+  },
+  {
+    name: "server-usage",
+    file: "src/server-usage.ts",
+    testFiles: ["src/server-modules.test.ts", "src/v012-tests.test.ts"],
+    testNamePattern: "server-usage:|\\[server-usage\\]",
+  },
+  {
+    name: "notify",
+    file: "src/notify.ts",
+    testFiles: ["src/v012-tests.test.ts", "src/v010.test.ts"],
+    testNamePattern: "\\[notify\\]|v0\\.10 bug #3",
+  },
+  {
+    name: "lifecycle",
+    file: "src/lifecycle.ts",
+    testFiles: ["src/v011-lifecycle.test.ts"],
+    testNamePattern: "v0\\.11 lifecycle: pure helpers",
+  },
 ];
+
+/**
+ * Surviving mutants that are provably equivalent (identical observable state/effects) or masked
+ * by the current platform. They are reported separately and excluded from the gated score.
+ */
+const CLASSIFIED_SURVIVORS = [
+  {
+    file: "src/fsm.ts",
+    line: 182,
+    description: "Skip direct self-loop check in hasDependencyCycle",
+    kind: "equivalent",
+    reason: "DFS from the new id visits the self-edge through adjacency and still returns true",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 224,
+    description: "> -> >=",
+    snippet: "if (activeWorking.length > maxConcurrent) {",
+    kind: "equivalent",
+    reason: "At equality slice(0, 0) demotes nothing, so the next state is identical",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 242,
+    description: "> -> >=",
+    snippet: "if (availableSlots > 0) {",
+    kind: "equivalent",
+    reason: "With 0 slots the loop breaks on its first iteration; no effect or state change",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 260,
+    description: "> -> >=",
+    snippet: "if (promotedIDs.size > 0) {",
+    kind: "equivalent",
+    reason: "Mapping over an empty promoted set is a no-op",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 305,
+    description: "> -> >=",
+    snippet: "event.rateLimitedUntil > now;",
+    kind: "equivalent",
+    reason: "A rate limit until === now expires immediately in reconcileAndDrain",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 322,
+    description: "!== -> ===",
+    snippet: "if (target.rateLimitedUntil !== undefined) recentlyClearedRateLimitIDs.add(target.id);",
+    kind: "equivalent",
+    reason: "execution_started either stays working (already active) or queues; the cleared set is unused in both outcomes",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 383,
+    description: "> -> >=",
+    snippet: "if (Number.isFinite(event.until) && event.until > now) {",
+    kind: "equivalent",
+    reason: "rateLimitedUntil === now is cleared by reconcileAndDrain on the same transition",
+  },
+  {
+    file: "src/fsm.ts",
+    line: 383,
+    description: "&& -> ||",
+    snippet: "if (Number.isFinite(event.until) && event.until > now) {",
+    kind: "equivalent",
+    reason: "Non-finite or past until sets a rate limit that reconcileAndDrain clears in the same transition",
+  },
+  {
+    file: "src/security.ts",
+    line: 230,
+    description: "< -> <=",
+    snippet: "return a < b ? `${a}::${b}` : `${b}::${a}`;",
+    kind: "equivalent",
+    reason: "from === to is rejected before pairing; for distinct ids a <= b equals a < b",
+  },
+  {
+    file: "src/security.ts",
+    line: 29,
+    description: "=== -> !==",
+    snippet: "return process.platform === \"win32\" ? resolved.toLowerCase() : resolved;",
+    kind: "platform",
+    platform: "win32",
+    reason: "On Windows path.win32.relative is already case-insensitive; POSIX tests kill this mutant",
+  },
+  {
+    file: "src/security.ts",
+    line: 121,
+    description: "|| -> &&",
+    snippet: "const looksWindowsAbsolute = /^[a-zA-Z]:[\\\\/]/.test(trimmedRaw) || trimmedRaw.startsWith(\"\\\\\");",
+    kind: "platform",
+    platform: "win32",
+    reason: "On Windows path.isAbsolute covers drive and backslash-rooted paths; POSIX tests kill this mutant",
+  },
+  {
+    file: "src/security.ts",
+    line: 128,
+    description: "|| -> &&",
+    snippet: "path.isAbsolute(trimmedRaw) || looksWindowsAbsolute || trimmedRaw.startsWith(\"/\");",
+    kind: "platform",
+    platform: "win32",
+    reason: "On Windows path.isAbsolute covers drive and backslash-rooted paths; containment still rejects escapes",
+  },
+  {
+    file: "src/pr-watcher.ts",
+    line: 266,
+    description: "|| -> &&",
+    snippet: "if (!trimmedDir || !trimmedRef) return undefined;",
+    kind: "equivalent",
+    reason: "With one blank argument gh still fails inside try/catch and returns undefined",
+  },
+  {
+    file: "src/rpc-sanitize.ts",
+    line: 67,
+    description: "< -> <=",
+    snippet: "for (let index = 0; index < keys.length; index += 1) {",
+    kind: "equivalent",
+    reason: "The extra iteration reads key undefined, Reflect.get returns undefined and the loop skips it",
+  },
+  {
+    file: "src/rpc-sanitize.ts",
+    line: 26,
+    description: "|| -> &&",
+    snippet: 'if (valueType === "undefined" || valueType === "function" || valueType === "symbol") {',
+    kind: "equivalent",
+    reason: "Undefined/function/symbol values still reach the typeof !== object guard below and return null",
+  },
+  {
+    file: "src/suggestions.ts",
+    line: 164,
+    description: "&& -> ||",
+    snippet: "const indexSet = new Set(enabledIndices.filter((index) => Number.isInteger(index) && index >= 0));",
+    kind: "equivalent",
+    reason: "Extra non-integer or negative entries never match the integer recommendation indices 0..n-1",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 30,
+    description: "< -> <=",
+    snippet: 'if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {',
+    kind: "equivalent",
+    reason: "For value 0 both branches return 0",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 238,
+    description: "!== -> ===",
+    snippet: "if (bucket.timer !== undefined) {",
+    kind: "equivalent",
+    reason: "The bucket is removed before any timer fires; clearing or leaving the unref timer has no observable effect",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 269,
+    description: "!== -> ===",
+    snippet: "if (bucket.timer !== undefined) {",
+    kind: "equivalent",
+    reason: "The bucket is deleted right after; a later timer flushProject finds no bucket and returns false",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 319,
+    description: "!== -> ===",
+    snippet: "if (bucket.timer !== undefined) {",
+    kind: "equivalent",
+    reason: "clear() empties the buckets map, so leftover unref timers fire into missing buckets and do nothing",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 311,
+    description: "> -> >=",
+    snippet: "if (this.#inFlight.size > 0) {",
+    kind: "equivalent",
+    reason: "Promise.allSettled on an empty set is a no-op",
+  },
+  {
+    file: "src/server-usage.ts",
+    line: 329,
+    description: "> -> >=",
+    snippet: "if (this.#inFlight.size > 0) {",
+    kind: "equivalent",
+    reason: "Promise.allSettled on an empty set is a no-op",
+  },
+  {
+    file: "src/cross-project.ts",
+    line: 314,
+    description: "> -> >=",
+    snippet: "if (captured.length > 0 && first) return first;",
+    kind: "equivalent",
+    reason: "With an empty captured array first is undefined, so the condition stays false",
+  },
+  {
+    file: "src/cross-project.ts",
+    line: 314,
+    description: "&& -> ||",
+    snippet: "if (captured.length > 0 && first) return first;",
+    kind: "equivalent",
+    reason: "With an empty captured array first is undefined, so true||undefined is still falsy",
+  },
+  {
+    file: "src/cross-project.ts",
+    line: 544,
+    description: "|| -> &&",
+    snippet: "if (!ownerID || !approval) {",
+    kind: "equivalent",
+    reason: "ownerID and approval are assigned in the same branch, so both are undefined or both defined",
+  },
+  {
+    file: "src/notify.ts",
+    line: 124,
+    description: "!== -> ===",
+    snippet: "...(relatedThreadID !== undefined ? { otherThreadID: relatedThreadID } : {}),",
+    kind: "equivalent",
+    reason: "When related is undefined the extra undefined field is ignored; when defined the headline regex recovers the same id",
+  },
+];
+
+function classifyMutant(mutant) {
+  for (const entry of CLASSIFIED_SURVIVORS) {
+    if (entry.file !== mutant.file) continue;
+    if (entry.line !== undefined && entry.line !== mutant.line) continue;
+    if (entry.description !== undefined && entry.description !== mutant.description) continue;
+    if (entry.snippet !== undefined && entry.snippet !== mutant.snippet) continue;
+    if (entry.platform !== undefined && entry.platform !== process.platform) continue;
+    return entry;
+  }
+  return undefined;
+}
 
 function parseArgs(argv) {
   let concurrency = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2) || 2));
@@ -749,16 +1020,25 @@ function generateMutants(relFile, source) {
     });
   };
 
-  // 1. Domain-specific semantic mutators
+  // 1. Domain-specific semantic mutators (match LF rules against LF or CRLF checkouts)
+  const unmatchedRules = [];
   const semanticRules = SEMANTIC_RULES[relFile] ?? [];
+  const usesCrlf = source.includes("\r\n");
+  const toFileEol = (text) => (usesCrlf ? text.replace(/\r?\n/g, "\r\n") : text.replace(/\r?\n/g, "\n"));
   for (const rule of semanticRules) {
-    let idx = source.indexOf(rule.find);
+    const findText = toFileEol(rule.find);
+    let idx = source.indexOf(findText);
+    if (idx === -1) {
+      unmatchedRules.push(rule);
+      continue;
+    }
+    const replaceText = toFileEol(rule.replace);
     while (idx !== -1) {
       const line = offsetToLine(lineStarts, idx);
       const mutated =
-        source.slice(0, idx) + rule.replace + source.slice(idx + rule.find.length);
+        source.slice(0, idx) + replaceText + source.slice(idx + findText.length);
       addMutant(line, rule.category, rule.description, mutated);
-      idx = source.indexOf(rule.find, idx + rule.find.length);
+      idx = source.indexOf(findText, idx + findText.length);
     }
   }
 
@@ -822,7 +1102,15 @@ function generateMutants(relFile, source) {
     );
   }
 
-  return mutants;
+  return { mutants, unmatchedRules };
+}
+
+function parseExecutedTestCount(output) {
+  const spec = output.match(/ℹ tests (\d+)/);
+  if (spec) return Number.parseInt(spec[1], 10);
+  const tap = output.match(/# tests (\d+)/);
+  if (tap) return Number.parseInt(tap[1], 10);
+  return null;
 }
 
 function runNodeTest(workerDir, testFiles, testNamePattern, timeoutMs) {
@@ -954,8 +1242,15 @@ async function main() {
       );
       activeTestFilesByTarget.set(target.name, existingTestFiles);
 
-      const mutants = generateMutants(target.file, source);
-      for (const m of mutants) {
+      const generated = generateMutants(target.file, source);
+      if (generated.unmatchedRules.length > 0) {
+        for (const rule of generated.unmatchedRules) {
+          console.error(
+            `[WARN] ${target.file}: semantic rule "${rule.description}" (${rule.category}) matched 0 occurrences; update the rule text.`,
+          );
+        }
+      }
+      for (const m of generated.mutants) {
         allMutants.push({ ...m, target });
       }
     }
@@ -983,6 +1278,18 @@ async function main() {
           `Baseline tests failed for ${target.file} (exit=${baseline.exitCode}):\n${baseline.stdout}\n${baseline.stderr}`,
         );
         process.exit(1);
+      }
+      const executedCount = parseExecutedTestCount(`${baseline.stdout}\n${baseline.stderr}`);
+      if (executedCount === 0) {
+        console.error(
+          `Baseline for ${target.file} executed 0 tests (pattern "${target.testNamePattern}" matched nothing).`,
+        );
+        process.exit(1);
+      }
+      if (executedCount === null) {
+        console.error(
+          `[WARN] Could not determine executed test count for ${target.file} baseline.`,
+        );
       }
     }
 
@@ -1021,6 +1328,7 @@ async function main() {
           outcome = "survived";
         }
 
+        const classification = outcome === "survived" ? classifyMutant(mutant) : undefined;
         results[idx] = {
           id: mutant.id,
           module: mutant.target.name,
@@ -1030,6 +1338,9 @@ async function main() {
           description: mutant.description,
           snippet: mutant.snippet,
           outcome,
+          ...(classification
+            ? { classification: classification.kind, classificationReason: classification.reason }
+            : {}),
         };
       }
     };
@@ -1037,6 +1348,8 @@ async function main() {
     await Promise.all(workerDirs.map((dir) => runWorker(dir)));
 
     const durationMs = Date.now() - startedAt;
+    const scoreOf = (killed, scoreable) =>
+      scoreable === 0 ? 100 : (killed / scoreable) * 100;
     const perModule = {};
     for (const target of selectedTargets) {
       const modResults = results.filter((r) => r.module === target.name);
@@ -1044,16 +1357,26 @@ async function main() {
         (r) => r.outcome === "killed" || r.outcome === "timeout",
       ).length;
       const survived = modResults.filter((r) => r.outcome === "survived");
+      const classified = survived.filter((r) => typeof r.classification === "string");
+      const unclassified = survived.filter((r) => typeof r.classification !== "string");
       const invalid = modResults.filter((r) => r.outcome === "invalid");
+      const timeoutCount = modResults.filter((r) => r.outcome === "timeout").length;
       const validTotal = modResults.length - invalid.length;
-      const score = validTotal === 0 ? 100 : (killed / validTotal) * 100;
+      const scoreableTotal = validTotal - classified.length;
+      const score = scoreOf(killed, scoreableTotal);
+      const rawScore = scoreOf(killed, validTotal);
       perModule[target.name] = {
         file: target.file,
         total: validTotal,
+        scoreableTotal,
         killed,
         survivedCount: survived.length,
+        classifiedCount: classified.length,
+        unclassifiedCount: unclassified.length,
         invalidCount: invalid.length,
+        timeoutCount,
         score: Number(score.toFixed(2)),
+        rawScore: Number(rawScore.toFixed(2)),
         survived,
         invalid,
       };
@@ -1063,10 +1386,16 @@ async function main() {
     const totalKilled = results.filter(
       (r) => r.outcome === "killed" || r.outcome === "timeout",
     ).length;
+    const totalTimeouts = results.filter((r) => r.outcome === "timeout").length;
     const totalSurvived = results.filter((r) => r.outcome === "survived");
+    const totalClassified = totalSurvived.filter((r) => typeof r.classification === "string");
+    const totalUnclassified = totalSurvived.filter((r) => typeof r.classification !== "string");
     const validTotal = results.length - totalInvalid.length;
-    const overallScore = validTotal === 0 ? 100 : (totalKilled / validTotal) * 100;
+    const scoreableTotal = validTotal - totalClassified.length;
+    const overallScore = scoreOf(totalKilled, scoreableTotal);
+    const overallRawScore = scoreOf(totalKilled, validTotal);
     const roundedScore = Number(overallScore.toFixed(2));
+    const roundedRawScore = Number(overallRawScore.toFixed(2));
     const belowMinScore = opts.minScore !== null && roundedScore < opts.minScore;
 
     if (opts.jsonOutput) {
@@ -1074,11 +1403,17 @@ async function main() {
         JSON.stringify(
           {
             durationMs,
+            platform: process.platform,
             total: validTotal,
+            scoreableTotal,
             killed: totalKilled,
             survived: totalSurvived.length,
+            classified: totalClassified.length,
+            unclassifiedSurvivors: totalUnclassified.length,
             invalid: totalInvalid.length,
+            timeouts: totalTimeouts,
             score: roundedScore,
+            rawScore: roundedRawScore,
             ...(opts.minScore !== null ? { minScore: opts.minScore, passed: !belowMinScore } : {}),
             modules: perModule,
           },
@@ -1097,16 +1432,17 @@ async function main() {
 
     console.log("============================================================");
     console.log("  Mutation Testing Report (opencode-loom core modules)");
+    console.log(`  Platform: ${process.platform} · Node ${process.version}`);
     console.log("============================================================");
     for (const target of selectedTargets) {
       const m = perModule[target.name];
       console.log(
-        `  ${target.file.padEnd(20)} ${String(m.killed).padStart(3)}/${String(m.total).padEnd(3)} killed  (${m.score.toFixed(2)}%)  survived=${m.survivedCount}${m.invalidCount > 0 ? ` invalid=${m.invalidCount}` : ""}`,
+        `  ${target.file.padEnd(20)} ${String(m.killed).padStart(3)}/${String(m.scoreableTotal).padEnd(3)} killed  (${m.score.toFixed(2)}%)  survived=${m.survivedCount}${m.classifiedCount > 0 ? ` classified=${m.classifiedCount}` : ""}${m.invalidCount > 0 ? ` invalid=${m.invalidCount}` : ""}${m.timeoutCount > 0 ? ` timeout=${m.timeoutCount}` : ""}`,
       );
     }
     console.log("------------------------------------------------------------");
     console.log(
-      `  TOTAL: ${totalKilled}/${validTotal} killed | ${totalSurvived.length} survived | Mutation Score: ${overallScore.toFixed(2)}%  (${(durationMs / 1000).toFixed(2)}s)`,
+      `  TOTAL: ${totalKilled}/${scoreableTotal} killed | ${totalUnclassified.length} survived | ${totalClassified.length} classified | Mutation Score: ${overallScore.toFixed(2)}% (raw ${overallRawScore.toFixed(2)}% of ${validTotal})  (${(durationMs / 1000).toFixed(2)}s)`,
     );
     console.log("============================================================");
 
@@ -1117,14 +1453,25 @@ async function main() {
       }
     }
 
-    if (totalSurvived.length > 0) {
-      console.log(`\nSurviving mutants (${totalSurvived.length}):`);
-      for (const m of totalSurvived) {
+    if (totalUnclassified.length > 0) {
+      console.log(`\nSurviving mutants (${totalUnclassified.length}):`);
+      for (const m of totalUnclassified) {
         console.log(`  [SURVIVED] ${m.file}:${m.line} (${m.category}) ${m.description}`);
         console.log(`             ${m.snippet}`);
       }
     } else {
-      console.log("\nAll mutants killed! 100% mutation score.");
+      console.log("\nNo unclassified surviving mutants.");
+    }
+
+    if (totalClassified.length > 0) {
+      console.log(
+        `\nClassified survivors (${totalClassified.length}, excluded from gated score):`,
+      );
+      for (const m of totalClassified) {
+        console.log(
+          `  [${String(m.classification).toUpperCase()}] ${m.file}:${m.line} (${m.category}) ${m.description} — ${m.classificationReason}`,
+        );
+      }
     }
 
     if (belowMinScore) {

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { normalizeOptionalText } from "./forms.ts";
 import { buildProjectHandoffMarkdown } from "./handoff.ts";
+import { checkProjectInstructions } from "./instructions.ts";
 import { parseProjectNotificationSetting } from "./lifecycle.ts";
 import { COORDINATOR_AGENT_ID } from "./prompts.ts";
 import {
@@ -58,11 +59,19 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       if (!name?.trim()) {
         return context.error("invalid_input", "Project name is required", { reason: "empty_name" });
       }
+      const instructionsCheck = checkProjectInstructions(readString(rawInput, "instructions"));
+      if (!instructionsCheck.ok) {
+        return context.error(
+          "invalid_input",
+          instructionsCheck.error ?? "Project instructions exceed the maximum length",
+          { reason: "instructions_too_long" },
+        );
+      }
       const snapshot = await deps.createProject({
         name,
         goal: readString(rawInput, "goal"),
         directory: readString(rawInput, "directory"),
-        instructions: readString(rawInput, "instructions"),
+        instructions: instructionsCheck.value,
         pinned: readBool(rawInput, "pinned"),
         icon: normalizeOptionalText(readString(rawInput, "icon")),
         color: normalizeOptionalText(readString(rawInput, "color")),
@@ -73,7 +82,17 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const projectID = readString(rawInput, "projectID") ?? "";
       const name = readString(rawInput, "name");
       const goal = readString(rawInput, "goal");
-      const instructions = readString(rawInput, "instructions");
+      const rawInstructions = readString(rawInput, "instructions");
+      const instructionsCheck =
+        rawInstructions === undefined ? undefined : checkProjectInstructions(rawInstructions);
+      if (instructionsCheck && !instructionsCheck.ok) {
+        return context.error(
+          "invalid_input",
+          instructionsCheck.error ?? "Project instructions exceed the maximum length",
+          { reason: "instructions_too_long" },
+        );
+      }
+      const instructions = instructionsCheck?.value;
       const pinned = readBool(rawInput, "pinned");
       const paused = readBool(rawInput, "paused");
       const coordinatorModelInput = readString(rawInput, "coordinatorModel");
@@ -231,6 +250,15 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         });
       }
 
+      const instructionsCheck = checkProjectInstructions(readString(rawInput, "instructions"));
+      if (!instructionsCheck.ok) {
+        return context.error(
+          "invalid_input",
+          instructionsCheck.error ?? "Project instructions exceed the maximum length",
+          { reason: "instructions_too_long" },
+        );
+      }
+
       const sessionInfo = await deps.session.get({ sessionID }).catch(() => undefined);
       if (!sessionInfo) {
         return context.error("not_found", "Session not found", { sessionID });
@@ -266,7 +294,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         goal: readString(rawInput, "goal")?.trim() ?? "",
         directory,
         coordinatorSessionID: sessionID,
-        instructions: readString(rawInput, "instructions")?.trim() ?? "",
+        instructions: instructionsCheck.value,
         pinned: true,
         paused: false,
         contextItems: [

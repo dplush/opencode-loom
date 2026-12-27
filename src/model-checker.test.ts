@@ -150,6 +150,27 @@ function assertTransitionSafety(
   const prevById = new Map<string, FsmThread>(prevState.threads.map((t) => [t.id, t]));
   const nextById = new Map<string, FsmThread>(nextState.threads.map((t) => [t.id, t]));
 
+  if (event.type === "execution_started") {
+    const prevThread = prevById.get(event.threadID);
+    const nextThread = nextById.get(event.threadID);
+    if (prevThread && nextThread) {
+      if (prevState.paused && prevThread.status !== "working") {
+        assert.notEqual(
+          nextThread.status,
+          "working",
+          `execution_started promoted ${event.threadID} while paused`,
+        );
+      }
+      if (prevThread.status === "queued") {
+        assert.notEqual(
+          nextThread.status,
+          "working",
+          `execution_started promoted queued thread ${event.threadID} without a free slot`,
+        );
+      }
+    }
+  }
+
   for (const effect of effects) {
     if (effect.type === "notify_coordinator") {
       const prev = prevById.get(effect.threadID);
@@ -192,7 +213,7 @@ function exploreBfs(options: {
   readonly maxConcurrentThreads: number;
   readonly threadConfigs: readonly { readonly id: string; readonly dependsOn: readonly string[] }[];
   readonly maxStates: number;
-}): { readonly visited: number; readonly transitions: number } {
+}): { readonly visited: number; readonly transitions: number; readonly truncated: boolean } {
   const initial = createFsmState({
     paused: false,
     maxConcurrentThreads: options.maxConcurrentThreads,
@@ -203,8 +224,13 @@ function exploreBfs(options: {
   const visited = new Set<string>([canonicalizeState(initial, NOW)]);
   const queue: FsmState[] = [initial];
   let transitions = 0;
+  let truncated = false;
 
-  while (queue.length > 0 && visited.size < options.maxStates) {
+  while (queue.length > 0) {
+    if (visited.size >= options.maxStates) {
+      truncated = true;
+      break;
+    }
     const current = queue.shift();
     if (!current) break;
 
@@ -217,14 +243,12 @@ function exploreBfs(options: {
       const key = canonicalizeState(nextState, NOW);
       if (!visited.has(key)) {
         visited.add(key);
-        if (visited.size <= options.maxStates) {
-          queue.push(nextState);
-        }
+        queue.push(nextState);
       }
     }
   }
 
-  return { visited: visited.size, transitions };
+  return { visited: visited.size, transitions, truncated };
 }
 
 describe("[fsm] BFS model checker", () => {
@@ -238,6 +262,7 @@ describe("[fsm] BFS model checker", () => {
       ],
       maxStates: 4_000,
     });
+    assert.equal(result.truncated, false, `BFS truncated at maxStates=${result.visited}; raise maxStates to explore exhaustively`);
     assert.ok(result.visited >= 2_000, `Expected >= 2000 reachable states, got ${result.visited}`);
     assert.ok(result.transitions >= 10_000, `Expected >= 10000 transitions, got ${result.transitions}`);
   });
@@ -252,6 +277,7 @@ describe("[fsm] BFS model checker", () => {
       ],
       maxStates: 4_000,
     });
+    assert.equal(result.truncated, false, `BFS truncated at maxStates=${result.visited}; raise maxStates to explore exhaustively`);
     assert.ok(result.visited >= 2_000, `Expected >= 2000 reachable states, got ${result.visited}`);
     assert.ok(result.transitions >= 10_000, `Expected >= 10000 transitions, got ${result.transitions}`);
   });
@@ -266,6 +292,7 @@ describe("[fsm] BFS model checker", () => {
       ],
       maxStates: 3_000,
     });
+    assert.equal(result.truncated, false, `BFS truncated at maxStates=${result.visited}; raise maxStates to explore exhaustively`);
     assert.ok(result.visited >= 1_500, `Expected >= 1500 reachable states, got ${result.visited}`);
   });
 
@@ -842,6 +869,83 @@ describe("[fsm] transitions, scheduling, and boundaries", () => {
     assert.equal(failRes.nextState.threads[0]?.status, "waiting_on_you");
     assert.equal(failRes.nextState.threads[0]?.waitingReason, "Execution failed");
     assert.deepEqual(failRes.effects, [{ type: "notify_coordinator", threadID: "a", reason: "execution_failed" }]);
+  });
+
+  it("guards execution_started slots/paused/unlimited boundaries and drops empty dependsOn on resolve", () => {
+    // Paused project: execution_started must not promote a queued thread.
+    const pausedRes = transitionThread(
+      { paused: true, maxConcurrentThreads: 1, threads: [{ id: "q", status: "queued", createdAt: 1 }] },
+      { type: "execution_started", threadID: "q" },
+      NOW,
+    );
+    assert.equal(pausedRes.nextState.threads[0]?.status, "queued");
+    assert.deepEqual(pausedRes.effects, []);
+
+    // Queued thread must not steal the slot from the active worker at capacity.
+    const crowdedRes = transitionThread(
+      {
+        paused: false,
+        maxConcurrentThreads: 1,
+        threads: [
+          { id: "q", status: "queued", createdAt: 1 },
+          { id: "w", status: "working", createdAt: 2 },
+        ],
+      },
+      { type: "execution_started", threadID: "q" },
+      NOW,
+    );
+    assert.equal(crowdedRes.nextState.threads.find((t) => t.id === "q")?.status, "queued");
+    assert.equal(crowdedRes.nextState.threads.find((t) => t.id === "w")?.status, "working");
+    assert.deepEqual(crowdedRes.effects, []);
+
+    // An older idle thread must not displace a newer working thread when the single slot is full.
+    const fullRes = transitionThread(
+      {
+        paused: false,
+        maxConcurrentThreads: 1,
+        threads: [
+          { id: "i", status: "idle", createdAt: 1 },
+          { id: "w", status: "working", createdAt: 2 },
+        ],
+      },
+      { type: "execution_started", threadID: "i" },
+      NOW,
+    );
+    assert.equal(fullRes.nextState.threads.find((t) => t.id === "i")?.status, "queued");
+    assert.equal(fullRes.nextState.threads.find((t) => t.id === "w")?.status, "working");
+    assert.deepEqual(fullRes.effects, []);
+
+    // Unlimited concurrency: an idle thread starts directly, with no start_thread effect.
+    const unlimitedRes = transitionThread(
+      { paused: false, threads: [{ id: "i", status: "idle", createdAt: 1 }] },
+      { type: "execution_started", threadID: "i" },
+      NOW,
+    );
+    assert.equal(unlimitedRes.nextState.threads[0]?.status, "working");
+    assert.deepEqual(unlimitedRes.effects, []);
+
+    // Limited concurrency with a free slot also starts directly without start_thread.
+    const freeSlotRes = transitionThread(
+      { paused: false, maxConcurrentThreads: 1, threads: [{ id: "i", status: "idle", createdAt: 1 }] },
+      { type: "execution_started", threadID: "i" },
+      NOW,
+    );
+    assert.equal(freeSlotRes.nextState.threads[0]?.status, "working");
+    assert.deepEqual(freeSlotRes.effects, []);
+
+    // Resolving a thread with an empty dependsOn array must not keep an empty dependsOn property.
+    const emptyDepsRes = transitionThread(
+      { paused: false, threads: [{ id: "a", status: "working", dependsOn: [], createdAt: 1 }] },
+      { type: "resolve", threadID: "a" },
+      NOW,
+    );
+    assert.equal(emptyDepsRes.nextState.threads[0]?.status, "resolved");
+    assert.equal(Object.hasOwn(emptyDepsRes.nextState.threads[0] ?? {}, "dependsOn"), false);
+
+    // Blank new thread ids or empty dependency lists can never form a cycle.
+    assert.equal(hasDependencyCycle([{ id: "x", dependsOn: ["x"] }], "", ["x"]), false);
+    assert.equal(hasDependencyCycle([{ id: "x", dependsOn: ["x"] }], "y", []), false);
+    assert.equal(hasDependencyCycle([{ id: "x", dependsOn: ["x"] }], "y", ["x"]), true);
   });
 
   it("handles permission_asked, permission_replied, snooze, unsnooze, snooze_expired, resolve, reopen, and pr_updated", () => {

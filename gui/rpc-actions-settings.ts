@@ -1,8 +1,16 @@
 import type { RpcBridgeActionContext } from "./rpc-bridge";
 import { emptyAutomationsState } from "./format";
+import { instructionsLimitError } from "./input-limits";
+import { normalizeNotificationSetting } from "./notifications";
 import { unwrapRpc } from "./parsers-common";
 import { parseAutomationsPayload, parseWorkspaceOverview } from "./parsers-projects";
-import type { CrossProjectApprovalDecision, ProjectSnapshot, ProjectSummary } from "./types";
+import type {
+  CrossProjectApprovalDecision,
+  ProjectRecord,
+  ProjectSettingFieldPatch,
+  ProjectSnapshot,
+  ProjectSummary,
+} from "./types";
 
 export function createSettingsActions(ctx: RpcBridgeActionContext) {
   const {
@@ -21,9 +29,92 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     toastOk,
     storeSnapshotFromJson,
     refreshAll,
+    reportRpcFailure,
   } = ctx;
   void Toast;
   void callbacks;
+  const pendingSettingFields = new Set<string>();
+  let restartingCoordinator = false;
+
+  function syncSettingsFieldsFromProject(project: ProjectRecord): void {
+    state.settingsPinned = project.pinned;
+    state.settingsPaused = project.paused;
+    state.settingsCrossProject = Boolean(project.allowCrossProjectMessaging);
+    state.settingsExternalAccess = Boolean(project.allowExternalAccess);
+    state.settingsAutoFixCi = Boolean(project.autoFixCi);
+    state.settingsAutoEscalateTier = Boolean(project.autoEscalateTier);
+    state.settingsAutoContinueAfterLimit = project.autoContinueAfterLimit !== false;
+    state.settingsNotifications = normalizeNotificationSetting(project.notifications);
+    state.settingsIcon = project.icon ?? "folder";
+    state.settingsColor = project.color ?? "";
+  }
+
+  function applySettingsFieldsToState(patch: ProjectSettingFieldPatch): void {
+    if (patch.pinned !== undefined) state.settingsPinned = patch.pinned;
+    if (patch.paused !== undefined) state.settingsPaused = patch.paused;
+    if (patch.allowCrossProjectMessaging !== undefined) state.settingsCrossProject = patch.allowCrossProjectMessaging;
+    if (patch.allowExternalAccess !== undefined) state.settingsExternalAccess = patch.allowExternalAccess;
+    if (patch.autoFixCi !== undefined) state.settingsAutoFixCi = patch.autoFixCi;
+    if (patch.autoEscalateTier !== undefined) state.settingsAutoEscalateTier = patch.autoEscalateTier;
+    if (patch.autoContinueAfterLimit !== undefined) state.settingsAutoContinueAfterLimit = patch.autoContinueAfterLimit;
+    if (patch.notifications !== undefined) state.settingsNotifications = patch.notifications;
+    if (patch.icon !== undefined) state.settingsIcon = patch.icon.trim() || "folder";
+    if (patch.color !== undefined) state.settingsColor = patch.color.trim();
+  }
+
+  function describeSettingsPatch(patch: ProjectSettingFieldPatch): string {
+    if (patch.pinned !== undefined) return patch.pinned ? "Proyecto fijado" : "Proyecto desfijado";
+    if (patch.paused !== undefined) return patch.paused ? "Coordinador pausado" : "Coordinador reanudado";
+    if (patch.allowCrossProjectMessaging !== undefined) {
+      return patch.allowCrossProjectMessaging
+        ? "Mensajes entre proyectos activados"
+        : "Mensajes entre proyectos desactivados";
+    }
+    if (patch.allowExternalAccess !== undefined) {
+      return patch.allowExternalAccess ? "Acceso externo permitido" : "Acceso externo restringido";
+    }
+    if (patch.autoFixCi !== undefined) return patch.autoFixCi ? "Auto-fix de CI activado" : "Auto-fix de CI desactivado";
+    if (patch.autoEscalateTier !== undefined) {
+      return patch.autoEscalateTier ? "Auto-escalado de tier activado" : "Auto-escalado de tier desactivado";
+    }
+    if (patch.autoContinueAfterLimit !== undefined) {
+      return patch.autoContinueAfterLimit
+        ? "Continuación automática activada"
+        : "Continuación automática desactivada";
+    }
+    if (patch.notifications !== undefined) return "Notificaciones actualizadas";
+    if (patch.icon !== undefined) return "Icono actualizado";
+    if (patch.color !== undefined) return patch.color.trim() ? "Color actualizado" : "Color restablecido";
+    return "Ajustes actualizados";
+  }
+
+  function applyProjectSettingPatch(projectID: string, patch: ProjectSettingFieldPatch): void {
+    const fields = Object.keys(patch);
+    if (fields.length === 0) return;
+    const busyKey = fields.sort().join(",");
+    if (pendingSettingFields.has(busyKey)) return;
+    pendingSettingFields.add(busyKey);
+    applySettingsFieldsToState(patch);
+    signals.changed();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "updateProject", { projectID, ...patch });
+        if (!res.ok) {
+          const current = maps.snapshotsByProject.get(projectID);
+          if (current) syncSettingsFieldsFromProject(current.project);
+          reportRpcFailure(res, "No se pudo guardar el ajuste");
+          return;
+        }
+        const nextSnap = storeSnapshotFromJson(res.json);
+        if (nextSnap) syncSettingsFieldsFromProject(nextSnap.project);
+        toastOk(describeSettingsPatch(patch));
+        refreshAll();
+      } finally {
+        pendingSettingFields.delete(busyKey);
+        signals.all();
+      }
+    });
+  }
 
   function loadAutomations(projectID: string, force = false): void {
     const current = maps.automationsByProject.get(projectID) ?? emptyAutomationsState();
@@ -95,7 +186,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "createAutomation", { projectID, name, prompt, schedule });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo crear la automatización");
+          reportRpcFailure(res, "No se pudo crear la automatización");
           return;
         }
         Dialog.Close();
@@ -127,7 +218,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           automationID: automationId,
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo eliminar la automatización");
+          reportRpcFailure(res, "No se pudo eliminar la automatización");
           return;
         }
         toastOk("Automatización eliminada");
@@ -147,7 +238,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         pinned: nextPinned,
       });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo actualizar el proyecto");
+        reportRpcFailure(res, "No se pudo actualizar el proyecto");
         return;
       }
       storeSnapshotFromJson(res.json);
@@ -164,7 +255,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         paused: nextPaused,
       });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo cambiar el estado del proyecto");
+        reportRpcFailure(res, "No se pudo cambiar el estado del proyecto");
         return;
       }
       storeSnapshotFromJson(res.json);
@@ -180,11 +271,12 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         body: "Se detendrán los hilos en curso y el proyecto se ocultará de la barra lateral. Podrás recuperarlo desde Archivados.",
         confirmLabel: "Archivar",
         cancelLabel: "Cancelar",
+        destructive: true,
       });
       if (!confirmed) return;
       const res = await Server.RpcAsync<unknown>("projects", "archiveProject", { projectID: project.id });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo archivar el proyecto");
+        reportRpcFailure(res, "No se pudo archivar el proyecto");
         return;
       }
       storeSnapshotFromJson(res.json);
@@ -197,7 +289,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "unarchiveProject", { projectID: project.id });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo desarchivar el proyecto");
+        reportRpcFailure(res, "No se pudo desarchivar el proyecto");
         return;
       }
       storeSnapshotFromJson(res.json);
@@ -236,7 +328,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         notifications: picked,
       });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudieron guardar las notificaciones");
+        reportRpcFailure(res, "No se pudieron guardar las notificaciones");
         return;
       }
       storeSnapshotFromJson(res.json);
@@ -246,36 +338,43 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   }
 
   function handleRestartCoordinator(snap: ProjectSnapshot): void {
+    if (restartingCoordinator) return;
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: `Reiniciar Claude en "${snap.project.name}"`,
+        title: `Reiniciar coordinador en "${snap.project.name}"`,
         body: "Se creará una sesión nueva de Coordinador. Los hilos, la memoria y los artefactos se conservan; la conversación anterior seguirá en su pestaña.",
-        confirmLabel: "Reiniciar Claude",
+        confirmLabel: "Reiniciar coordinador",
         cancelLabel: "Cancelar",
       });
-      if (!confirmed) return;
-      const previousCoordinatorSessionID = snap.project.coordinatorSessionID;
-      const res = await Server.RpcAsync<unknown>("projects", "restartCoordinator", {
-        projectID: snap.project.id,
-      });
-      if (!res.ok) {
-        toastError(res.error ?? "No se pudo reiniciar el Coordinador");
-        return;
+      if (!confirmed || restartingCoordinator) return;
+      restartingCoordinator = true;
+      try {
+        const previousCoordinatorSessionID = snap.project.coordinatorSessionID;
+        const res = await Server.RpcAsync<unknown>("projects", "restartCoordinator", {
+          projectID: snap.project.id,
+        });
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudo reiniciar el Coordinador");
+          return;
+        }
+        const nextSnap = storeSnapshotFromJson(res.json);
+        if (!nextSnap) {
+          toastError("No se pudo recargar el proyecto tras reiniciar el Coordinador");
+          return;
+        }
+        if (previousCoordinatorSessionID !== nextSnap.project.coordinatorSessionID) {
+          maps.snapshotsBySession.delete(previousCoordinatorSessionID);
+        }
+        maps.snapshotsByProject.set(nextSnap.project.id, nextSnap);
+        Dialog.Close();
+        Tabs.Open({ sessionId: nextSnap.project.coordinatorSessionID, focus: true });
+        Layout.OpenPanel("overview");
+        toastOk("Coordinador reiniciado");
+        refreshAll(nextSnap.project.coordinatorSessionID);
+      } finally {
+        restartingCoordinator = false;
+        signals.all();
       }
-      const nextSnap = storeSnapshotFromJson(res.json);
-      if (!nextSnap) {
-        toastError("No se pudo recargar el proyecto tras reiniciar el Coordinador");
-        return;
-      }
-      if (previousCoordinatorSessionID !== nextSnap.project.coordinatorSessionID) {
-        maps.snapshotsBySession.delete(previousCoordinatorSessionID);
-      }
-      maps.snapshotsByProject.set(nextSnap.project.id, nextSnap);
-      Dialog.Close();
-      Tabs.Open({ sessionId: nextSnap.project.coordinatorSessionID, focus: true });
-      Layout.OpenPanel("overview");
-      toastOk("Coordinador reiniciado");
-      refreshAll(nextSnap.project.coordinatorSessionID);
     });
   }
 
@@ -291,7 +390,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       if (!confirmed) return;
       const res = await Server.RpcAsync<unknown>("projects", "deleteProject", { projectID: project.id });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudo eliminar el proyecto");
+        reportRpcFailure(res, "No se pudo eliminar el proyecto");
         return;
       }
       const deletedSnap = maps.snapshotsByProject.get(project.id);
@@ -336,6 +435,11 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     const projectID = snap.project.id;
     const goal = editors.settingsGoalEditor.Text().trim();
     const instructions = editors.settingsInstructionsEditor.Text().trim();
+    const instructionsError = instructionsLimitError(instructions);
+    if (instructionsError) {
+      toastError(instructionsError);
+      return;
+    }
     const pinned = state.settingsPinned;
     const paused = state.settingsPaused;
     const coordinatorModel = editors.settingsCoordinatorModelEditor.Text().trim();
@@ -361,45 +465,24 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     signals.changed();
     task.spawn(async () => {
       try {
-        const updateWithAppearance: Record<string, unknown> = {
+        const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
           modelTiers, allowCrossProjectMessaging, allowExternalAccess, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
-          autoContinueAfterLimit, notifications, threadStartMode,
-          ...(icon ? { icon } : {}),
-          ...(color ? { color } : {}),
-        };
-        let res = await Server.RpcAsync<unknown>("projects", "updateProject", updateWithAppearance);
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
-            projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
-            modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
-            autoContinueAfterLimit, notifications,
-            threadStartMode,
-          });
+          autoContinueAfterLimit, notifications, threadStartMode, icon, color,
+        });
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudieron guardar los ajustes");
+          return;
         }
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
-            projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
-            modelTiers, allowCrossProjectMessaging, maxConcurrentThreads,
-          });
+        const savedSnap = storeSnapshotFromJson(res.json);
+        if (!savedSnap) {
+          toastError("No se pudo recargar el proyecto tras guardar los ajustes");
+          return;
         }
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
-            projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
-          });
-        }
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
-            projectID, name, goal, instructions, pinned, paused,
-          });
-        }
-        if (res.ok && storeSnapshotFromJson(res.json)) {
-          toastOk("Ajustes del proyecto guardados");
-          Dialog.Close();
-          refreshAll(Sessions.Routed()?.id);
-        } else {
-          toastError(res.error ?? "No se pudieron guardar los ajustes");
-        }
+        syncSettingsFieldsFromProject(savedSnap.project);
+        toastOk("Ajustes del proyecto guardados");
+        Dialog.Close();
+        refreshAll(Sessions.Routed()?.id);
       } finally {
         state.savingSettings = false;
         signals.all();
@@ -416,13 +499,17 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "writeMemory", { projectID, key, content });
-        if (res.ok && storeSnapshotFromJson(res.json)) {
-          editors.memoryKeyEditor.SetText("");
-          editors.memoryContentEditor.SetText("");
-          toastOk(`Memoria "${key}" guardada`);
-        } else {
-          toastError(res.error ?? "No se pudo guardar la memoria");
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudo guardar la memoria");
+          return;
         }
+        if (!storeSnapshotFromJson(res.json)) {
+          toastError("No se pudo recargar el proyecto tras guardar la memoria");
+          return;
+        }
+        editors.memoryKeyEditor.SetText("");
+        editors.memoryContentEditor.SetText("");
+        toastOk(`Memoria "${key}" guardada`);
       } finally {
         state.addingMemory = false;
         signals.all();
@@ -432,17 +519,30 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
 
   function handleDeleteMemory(projectID: string, key: string): void {
     if (state.memoryBusyKey === key) return;
-    state.memoryBusyKey = key;
-    signals.changed();
-    signals.panel();
     task.spawn(async () => {
+      const confirmed = await Dialog.ConfirmAsync({
+        title: "Eliminar entrada de memoria",
+        body: `Se eliminará la entrada "${key}" de la memoria compartida del proyecto. Esta acción no se puede deshacer.`,
+        confirmLabel: "Eliminar",
+        cancelLabel: "Cancelar",
+        destructive: true,
+      });
+      if (!confirmed) return;
+      if (state.memoryBusyKey === key) return;
+      state.memoryBusyKey = key;
+      signals.changed();
+      signals.panel();
       try {
         const res = await Server.RpcAsync<unknown>("projects", "deleteMemory", { projectID, key });
-        if (res.ok && storeSnapshotFromJson(res.json)) {
-          toastOk(`Memoria "${key}" eliminada`);
-        } else {
-          toastError(res.error ?? "No se pudo borrar la entrada de memoria");
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudo borrar la entrada de memoria");
+          return;
         }
+        if (!storeSnapshotFromJson(res.json)) {
+          toastError("No se pudo recargar el proyecto tras eliminar la memoria");
+          return;
+        }
+        toastOk(`Memoria "${key}" eliminada`);
       } finally {
         state.memoryBusyKey = null;
         signals.all();
@@ -502,7 +602,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           decision,
         });
         if (!res.ok) {
-          toastError(res.error ?? "No se pudo responder a la solicitud");
+          reportRpcFailure(res, "No se pudo responder a la solicitud");
           return;
         }
         const label =
@@ -536,5 +636,6 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     handleDeleteMemory,
     handleDecideCrossProjectApproval,
     loadWorkspaceOverview,
+    applyProjectSettingPatch,
   };
 }

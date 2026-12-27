@@ -188,21 +188,23 @@ export function renderPermissionCard(
         : []),
       ui.row({ w: "full", align: "center", gap: 6 }, [
         ui.button({
-          text: busy ? "..." : "Aprobar",
+          text: busy ? "Aprobando..." : "Aprobar",
           icon: "check",
           size: "small",
           variant: "primary",
           disabled: busy,
+          loading: busy,
           onPress: view.Handler(() =>
             app.handleReplyPermission(threadID, perm.requestID, "once", sessionId),
           ),
         }),
         ui.button({
-          text: "Denegar",
+          text: busy ? "Denegando..." : "Denegar",
           icon: "close",
           size: "small",
           variant: "ghost",
           disabled: busy,
+          loading: busy,
           onPress: view.Handler(() =>
             app.handleReplyPermission(threadID, perm.requestID, "reject", sessionId),
           ),
@@ -223,7 +225,6 @@ export function renderFormCard(
   compact: boolean,
   callbacks?: ThreadViewActions,
 ): UiNode {
-  const { Server } = app.services;
   const onReplyForm = callbacks?.onReplyForm ?? app.onReplyForm;
   const options = form.options ?? [];
   const fieldKey = form.fieldKey ?? "answer";
@@ -233,14 +234,7 @@ export function renderFormCard(
     if (onReplyForm) {
       onReplyForm(threadID, form.formID, answer, sessionId);
     } else {
-      task.spawn(async () => {
-        await Server.RpcAsync("projects", "replyForm", {
-          threadID,
-          formID: form.formID,
-          answer,
-        });
-        app.refreshAll(sessionId);
-      });
+      app.services.Toast.Show({ title: "No se pudo enviar la respuesta", variant: "error" });
     }
   };
 

@@ -11,6 +11,7 @@ import {
   detailCardsKey,
   detailChangesKey,
   detailComposerKey,
+  detailErrorKey,
   detailHeaderKey,
   detailLiveKey,
   detailMessagesKey,
@@ -201,12 +202,14 @@ test("P1 memo keys: streaming/text/tick/diff/filter signals only invalidate thei
     changesLabel: "Cambios",
     busyDeleting: false,
     prDigest: prDigest(thread),
+    actionBusy: "00000",
   };
   const messagesBase = {
     threadId: thread.id,
     messagesSignature: messagesSig,
     loading: false,
     loaded: true,
+    error: "",
     hasStreamingText: false,
     lastReportedSummary: "",
     goal: thread.goal,
@@ -232,6 +235,7 @@ test("P1 memo keys: streaming/text/tick/diff/filter signals only invalidate thei
     shortModelLabel: "DeepSeek Flash",
     busyModel: false,
     prDigest: prDigest(thread),
+    actionBusy: "00000",
   };
   const bannersBase = {
     threadId: thread.id,
@@ -246,6 +250,7 @@ test("P1 memo keys: streaming/text/tick/diff/filter signals only invalidate thei
     todosDigest: todosSignature(timeline.todos),
     permissionsCount: 0,
     formsCount: 0,
+    actionBusy: "00000",
   };
   const cardsBase = {
     threadId: thread.id,
@@ -361,6 +366,20 @@ test("P1 memo keys: streaming/text/tick/diff/filter signals only invalidate thei
   // Detail keys never depend on filter/list inputs.
   for (const name of ["header", "messages", "streaming", "live", "composer", "banners", "cards", "changes"]) {
     assert.equal(keys()[name], baseline[name]);
+  }
+
+  // Busy action state (F's thread-action-state) only invalidates header/composer/banners.
+  assert.notEqual(detailHeaderKey({ ...headerBase, actionBusy: "10000" }), baseline.header);
+  assert.notEqual(detailComposerKey({ ...composerBase, actionBusy: "10000" }), baseline.composer);
+  assert.notEqual(detailBannersKey({ ...bannersBase, actionBusy: "00001" }), baseline.banners);
+  // timeline.error only invalidates the messages/error region, never streaming/composer/header/list.
+  assert.notEqual(detailMessagesKey({ ...messagesBase, error: "RPC 500" }), baseline.messages);
+  assert.notEqual(
+    detailErrorKey({ threadId: thread.id, error: "RPC 500", loading: false, hasMessages: false }),
+    detailErrorKey({ threadId: thread.id, error: "", loading: false, hasMessages: false }),
+  );
+  for (const name of ["header", "streaming", "live", "composer", "banners", "cards", "changes", "list"]) {
+    assert.equal(keys()[name], baseline[name], `timeline error must not change ${name} key`);
   }
 
   // No detail key embeds raw signal versions that would rebuild everything.
@@ -845,7 +864,13 @@ test("P4/P5 wiring: rpc-bridge diffs timelines, bills only the open thread and c
   const bridgeSrc = readGui("rpc-bridge.ts");
   assert.ok(bridgeSrc.includes("timelineChanged(current,"), "silent reloads must diff the payload");
   assert.ok(bridgeSrc.includes("if (changed && isThreadOpen(threadID))"), "only the open thread gets the timeline signal");
-  assert.ok(!bridgeSrc.includes("signals.all()"), "refreshAll must not fire signals.all()");
+  const refreshSlice = bridgeSrc.slice(bridgeSrc.indexOf("function refreshAll("), bridgeSrc.indexOf("function refreshProject("));
+  assert.ok(refreshSlice.length > 0, "expected refreshAll/runRefresh slice");
+  assert.ok(!refreshSlice.includes("signals.all()"), "refreshAll must not fire signals.all()");
+  // F's revoked-permission handling still escalates with signals.all().
+  assert.ok(bridgeSrc.includes("if (isRpcPermissionRevoked(res))"), "revoked permission handling must stay");
+  assert.ok(bridgeSrc.includes("formatRpcBlockedMessage(res)"));
+  assert.ok(bridgeSrc.includes("signals.all()"));
   assert.ok(!bridgeSrc.includes('thread.status === "waiting_on_you"'), "refreshAll must not sweep waiting timelines");
   assert.ok(bridgeSrc.includes("createRefreshGate()"));
   assert.ok(bridgeSrc.includes("refreshGate.begin("));
@@ -863,6 +888,12 @@ test("P4/P5 wiring: rpc-bridge diffs timelines, bills only the open thread and c
   assert.ok(eventsSrc.includes("refreshPlanForEvents("));
   assert.ok(eventsSrc.includes("rpc.refreshProject("));
   assert.ok(eventsSrc.includes("rpc.refreshAll()"));
+
+  const initSrc = readGui("init.ts");
+  assert.ok(initSrc.includes("createDesktopNotifier("), "notifications live in desktop-notifications.ts");
+  assert.ok(initSrc.includes("notifyThreadTransition: desktopNotifier.notifyThreadTransition"));
+  assert.ok(initSrc.includes("desktopNotifier.notifyCoordinatorPublished(sessionId)"));
+  assert.ok(!initSrc.includes("maybeNotifyThreadTransition"), "old notification helpers removed");
 
   const patchesSrc = readGui("snapshot-patches.ts");
   assert.ok(patchesSrc.includes("fireLive()"), "1s ticker fires only the live signal");

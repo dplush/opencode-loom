@@ -154,6 +154,10 @@ export interface ThreadViewCallbacks {
     answer: Record<string, unknown>,
     sessionId: string,
   ) => void;
+  onRetryTimeline?: (threadId: string) => void;
+  onStopThread?: (threadId: string, sessionId: string) => void;
+  onResolveThread?: (threadId: string, sessionId: string) => void;
+  onReopenThread?: (threadId: string, sessionId: string) => void;
 }
 
 export interface ThreadViewActions extends ThreadViewCallbacks {
@@ -620,4 +624,18 @@ export interface ProjectsApp {
     sessionId: string,
   ) => void;
   getSidebarVersion?: () => number;
+  applyProjectSettingPatch?: (projectID: string, patch: ProjectSettingFieldPatch) => void;
+}
+
+export interface ProjectSettingFieldPatch {
+  pinned?: boolean;
+  paused?: boolean;
+  allowCrossProjectMessaging?: boolean;
+  allowExternalAccess?: boolean;
+  autoFixCi?: boolean;
+  autoEscalateTier?: boolean;
+  autoContinueAfterLimit?: boolean;
+  notifications?: ProjectNotificationSetting;
+  icon?: string;
+  color?: string;
 }

@@ -1,3 +1,4 @@
+import { appendInstructionsWithinLimit } from "./instructions.ts";
 import { readBool, readString, readStringArray } from "./server-helpers.ts";
 import type {
   ModelTier,
@@ -143,8 +144,7 @@ function applySingleRecommendation(project: ProjectRecord, rec: SetupRecommendat
     }
     case "instructions": {
       if (!value) return project;
-      const base = project.instructions.trim();
-      return { ...project, instructions: base ? `${base}\n\n${value}` : value };
+      return { ...project, instructions: appendInstructionsWithinLimit(project.instructions, value) };
     }
     default:
       return project;

@@ -509,7 +509,20 @@ test("v0.10 bug #2: project_report_status only accepts URL-shaped verified prUrl
   });
 });
 
-test("v0.10 bug #3: resolved threads receive no immediate or batched notifications", async () => {
+test("v0.10 bug #3: resolved threads receive no immediate or batched notifications", async (t) => {
+  const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+  const waitRealCondition = async (
+    predicate: () => boolean,
+    timeoutMs: number = 3000,
+  ): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+    }
+    assert.fail(`Timed out after ${timeoutMs}ms waiting for condition`);
+  };
+
   await withTempDir("opencode-projects-v010-notify-", async (dir) => {
     const store = new ProjectStore(path.join(dir, "state.json"));
     await store.saveProject(makeProject({ directory: dir }));
@@ -528,6 +541,13 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
     );
     const harness = createV010Harness(dir);
     harness.sessions.set("ses_worker_2", makeSessionInfo("ses_worker_2", dir));
+    const originalGetThread = store.getThread.bind(store);
+    let liveLookups = 0;
+    store.getThread = async (threadID: string) => {
+      const found = await originalGetThread(threadID);
+      if (threadID === "thr_live") liveLookups += 1;
+      return found;
+    };
     const dispose = await setupProjectsPlugin(harness.ctx, store, {
       now: () => 5000,
       snoozeCheckIntervalMs: 3_600_000,
@@ -535,6 +555,8 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
       autoResolveIntervalMs: 3_600_000,
       notificationBatchWindowMs: 60,
     });
+    // Deterministic batch window: the batcher's setTimeout only fires when we tick it.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     try {
       // Batched notice queued for a live thread is dropped if the thread resolves before flush.
       await harness.invokeTool(
@@ -542,16 +564,22 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         { subtitle: "Avanzando", notifyCoordinator: true, summary: "avance parcial" },
         "ses_worker_1",
       );
+      const lookupsAfterEnqueue = liveLookups;
       await store.mutateThread("thr_live", (current) => ({
         ...current,
         status: "resolved",
         subtitle: "Resuelto",
         updatedAt: 6000,
       }));
-      await delay(180);
+      // Window has not elapsed yet: nothing delivered.
+      assert.equal(harness.synthetics.length, 0);
+      t.mock.timers.tick(60);
+      // The flush re-reads the thread from the store and drops the notice once resolved.
+      await waitRealCondition(() => liveLookups > lookupsAfterEnqueue);
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
       assert.equal(harness.synthetics.length, 0);
 
-      // Immediate notice on an already resolved thread is discarded.
+      // Immediate notice on an already resolved thread is discarded without any timer.
       await harness.invokeTool(
         "project_report_status",
         {
@@ -562,7 +590,6 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         },
         "ses_worker_2",
       );
-      await delay(30);
       assert.equal(harness.synthetics.length, 0);
 
       // Live threads still receive batched notifications (guard is not over-broad).
@@ -575,11 +602,15 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         { subtitle: "En curso", notifyCoordinator: true, summary: "sigo trabajando" },
         "ses_worker_3",
       );
-      await waitForCondition(() => harness.synthetics.length === 1);
+      assert.equal(harness.synthetics.length, 0);
+      t.mock.timers.tick(60);
+      await waitRealCondition(() => harness.synthetics.length === 1);
       assert.match(harness.synthetics[0]?.text ?? "", /sigo trabajando/);
     } finally {
       harness.closeEvents();
       await dispose();
+      t.mock.timers.reset();
+      store.getThread = originalGetThread;
     }
   });
 });

@@ -15,8 +15,8 @@
 - **PR Watcher & project templates:** watch linked PRs with their CI and merge status, and start new projects from reusable templates.
 - **Security hardening (v0.7):** artifact save/read paths are confined to the project directory (blocking `..`, absolute and symlink escapes), tools enforce the caller's Coordinator/worker role, automatic wake-ups and retries are bounded by anti-loop guards, and `HANDOFF.md` exports redact tokens, API keys, and credential-like values.
 - **Closed-loop orchestration (v0.7):** an optional per-project `verifyCommand` gate checks work before `ready_for_review`, failing PR checks trigger CI auto-fix nudges to the owning thread, `dependsOn` threads automatically receive a fan-in of their prerequisites' outcomes, stalled threads auto-escalate `fast → standard → heavy`, and shared-directory collisions come with guided resolution options.
-- **Fast state & UI (v0.7):** `ProjectStore` serves reads from an O(1) in-memory cache invalidated on every mutation, Rune updates granular signals instead of re-rendering whole snapshots, and a compact thread-panel mode plus new shortcuts (`Mod+Alt+W` / `F` / `C` / `D`) keep large projects snappy.
-- **Formal verification & reliability (v0.8):** pure thread lifecycle FSM (`src/fsm.ts`), exhaustive BFS model checker (24 tests, thousands of states verified), mutation testing enforced in CI (`pnpm run verify:formal`, `>= 90%` threshold, currently **94.24%**), property-based testing (450 randomized ops + 2,000-thread benchmark), deterministic simulation testing, and an AST GUI contract gate — **100 tests** in total.
+- **Fast state & UI (v0.7):** `ProjectStore` serves reads from an O(1) in-memory cache invalidated on every mutation, Rune updates granular signals instead of re-rendering whole snapshots, and a compact thread-panel mode plus shortcuts (`Mod+Shift+P` panel, `Mod+Alt+W` next waiting thread, `Mod+Alt+F` search, `Mod+Alt+C` Chat/Cambios, `Mod+Alt+D` density) keep large projects snappy.
+- **Formal verification & reliability (v0.8):** pure thread lifecycle FSM (`src/fsm.ts`), BFS model checker over thousands of reachable states (asserting no truncation), mutation testing enforced in CI (`pnpm run verify:formal`, `>= 90%` threshold across the targeted core modules), property-based testing (450 randomized ops + 2,000-thread benchmark), deterministic simulation testing, and an AST GUI contract gate. Run `pnpm test` for the current suite count and `pnpm run verify:formal` for the current mutation score.
 - **Strict JSON RPC & resilient Rune bridge (v0.8):** recursive strict-JSON sanitization (`src/rpc-sanitize.ts`) prevents HTTP 500 `Expected JSON value` errors, `ProjectStore` adds an O(1) NTFS-backed cache with startup stale-thread reconciliation, and `gui/rpc-bridge.ts` handles revoked `server-rpc` permissions with transient reload retries and an **Abrir Ajustes** CTA.
 - **Claude Desktop Projects visual parity (v0.8):** colored sidebar icons with a blue dot, collapsed single-line `Artefactos >`, `Sin actividad · N` group, purple merged PR badges, collapsed `Resuelto · N >` pinned at the bottom, and `resolved` threads excluded from Coordinator `<context>`.
 - **Faster Hilos panel & project identity (v0.9):** filter threads (`Todos / Esperando / Trabajando / Con PR / Colisiones`) and sort them (`Recientes / Prioridad / Más antiguos`), hover-revealed quick actions (`revealOnHover`), per-project icon & color rendered across sidebar/header/home, actionable **pending form cards** (`pendingForms` + `replyForm`), a `home.main` projects grid on OpenCode Desktop's home screen, and a `ui.chart` token usage breakdown in Settings.
@@ -50,7 +50,7 @@ opencode plugin add github:rechedev9/opencode-loom
 
 ### Enable the Desktop GUI
 
-In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve **OpenCode Projects** (`server-rpc`, `server-write`), and reload if prompted.
+In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve **OpenCode Loom** (`server-rpc`, `server-write`), and reload if prompted.
 
 ---
 
@@ -75,7 +75,7 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 | **Incremental RPC & Coalesced Store (v0.9)** | `rpc.projects.updated` emits a sanitized `thread` patch applied in place, `ProjectStore.mutateThreadSoft` + `flush()` coalesce high-frequency writes with immediate O(1) cache/index updates and durable-before-timer safety, and `ThreadNotificationBatcher` batches Coordinator reports (`notificationBatchWindowMs`, immediate bypass for `waiting_on_you`/urgent errors) |
 | **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers (`standard` defaults to `google-ai-plan/gemini-helium`), automatic tier escalation on stuck/failed threads (v0.7), Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) with a per-thread `ui.chart` and tier summary |
 | **Security & Guardrails (v0.7–0.8)** | Project-confined artifact paths, role checks on tools, anti-loop bounds on automatic wake-ups/retries, secret redaction in `HANDOFF.md`, strict JSON RPC sanitization (`src/rpc-sanitize.ts`), and resilient `server-rpc` revocation recovery with **Abrir Ajustes** CTA |
-| **Formal Verification (v0.8)** | **108 tests** including pure FSM (`src/fsm.ts`), exhaustive BFS model checker (24 tests), property-based testing (450 ops + 2,000-thread benchmark), deterministic simulation testing, AST GUI contract gate, and CI mutation testing (`>= 90%`, currently `94.24%`) |
+| **Formal Verification (v0.8)** | `node:test` suite covering the pure FSM (`src/fsm.ts`), BFS model checker (verifies it never truncates), property-based testing (450 ops + 2,000-thread benchmark), deterministic simulation testing, AST GUI contract gate, and CI mutation testing (`pnpm run verify:formal`, `>= 90%` over the targeted core modules) |
 | **Orchestration (v0.7)** | `verifyCommand` gate, CI auto-fix for failing linked PRs, automatic fan-in into `dependsOn` threads, guided collision resolution |
 | **Context, Memory & Artifacts** | Live `<context>` injection (`ctx.session.instructions.entry.put`), shared `MEMORY.md`, interactive `Contexto` links opened via `Workspace`, `project_save_artifact`, embedded artifact viewer (`readArtifactContent`), and `HANDOFF.md` export (`exportProjectHandoff`) |
 | **Decisions, Automations & Cross-Project** | `project_ask_decision` (`ctx.session.form`), `Programadas` tab & `project_schedule_task` (`ctx.experimental.automation`), `project_message_project`, desktop notifications & taskbar badge (`App.SetBadge`) |
@@ -86,14 +86,19 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 
 ## Shortcuts & Slash Commands
 
-- `Ctrl/Cmd + Shift + P` — Toggle the right-hand **Hilos** panel
-- `Mod + Alt + W` — Toggle the right-hand **Hilos** panel (`Mod` is `Ctrl` on Windows/Linux, `Cmd` on macOS)
-- `Mod + Alt + F` — Fork the current thread
-- `Mod + Alt + C` — Toggle compact mode for the thread view
-- `Mod + Alt + D` — Open the **Cambios** (diff) view
-- `/new-project` — Open the New Project dialog
-- `/btw <task>` — Spin a side task into its own parallel thread without derailing the current chat
-- `/fork [note]` — Fork the current thread/session into a new parallel thread
+`Mod` is `Ctrl` on Windows/Linux and `Cmd` on macOS. These are the real bindings registered in `gui/init-commands.ts`:
+
+- `Mod + Shift + P` — Abrir/cerrar el panel derecho **Hilos** (`Proyectos: Abrir panel de hilos`)
+- `Mod + Shift + M` — Abrir/cerrar **Mission Control**
+- `Mod + Alt + W` — Saltar al **siguiente hilo esperando respuesta** (`Proyectos: Siguiente hilo esperando respuesta`)
+- `Mod + Alt + F` — **Buscar en hilos**: abre el panel y enfoca el filtro
+- `Mod + Alt + C` — Alternar **Chat / Cambios** en el hilo abierto del proyecto activo
+- `Mod + Alt + D` — Alternar densidad **cómoda / compacta** de la lista de hilos
+- `/new-project` — Abrir el diálogo **Nuevo proyecto**
+- `/btw <task>` — Spin a side task into its own parallel thread without derailing the current chat (server command)
+- `/fork [note]` — Fork the current thread/session into a new parallel thread (server command)
+
+Command palette entries without a default key binding: **Proyectos: Ajustes del proyecto** and **Proyectos: Nuevo hilo manual**.
 
 ---
 
@@ -125,7 +130,7 @@ To adopt work you already started in Claude, copy your project instructions into
 | **Loom: Exportar handoff** (`/loom-handoff`) | Generates a `HANDOFF.md` summary for a chosen project via `exportProjectHandoff` and shows the suggested filename and a preview to save |
 | **Loom: Limpiar hilos inactivos** (`/loom-cleanup`) | Resolves or deletes `idle`/`resolved` threads older than 24 hours from a chosen project |
 | **Loom: Nuevo proyecto rápido** (`/loom-new`) | Prompts for name, goal, and directory, creates the project, and offers to open its Coordinator |
-| **Loom: Refrescar estado de PRs** | Re-reads every thread with a linked PR from the server and lets you open the thread session or copy its PR URL |
+| **Loom: Refrescar estado de PRs** | Re-reads every thread with a linked PR from the server, lets you open the thread session, and shows its PR URL in a toast |
 
 The companion talks only to the existing `ProjectsRpc` contract (`listProjects`, `getProject`, `createProject`, `cleanupThreads`, `getWorkspaceOverview`, `exportProjectHandoff`), so it stays in sync with the server plugin and the Desktop GUI.
 
@@ -133,7 +138,7 @@ The companion talks only to the existing `ProjectsRpc` contract (`listProjects`,
 
 ## Development
 
-Requires **Node.js 22+** (CI tests Node 22 and 24 on Ubuntu and Windows), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
+Requires **Node.js 22.6+** (CI tests Node 22 and 24 on Ubuntu and Windows), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
 
 ```sh
 git clone https://github.com/rechedev9/opencode-loom.git
@@ -143,7 +148,7 @@ pnpm run check
 pnpm run verify:formal
 ```
 
-`pnpm run check` runs server typecheck, GUI typecheck, and all **108** unit/integration/formal tests. `pnpm run verify:formal` additionally runs mutation testing (`node scripts/mutation-test.mjs --min-score 90`, currently **94.24%**), which is also enforced in CI on `ubuntu-latest` / Node 24.
+`pnpm run check` runs server typecheck, GUI typecheck, and the full `node:test` suite. `pnpm run verify:formal` additionally runs mutation testing (`node scripts/mutation-test.mjs --min-score 90`), which is also enforced in CI on `ubuntu-latest` / Node 24. The runner prints the current score, the platform, and any equivalent or platform-masked survivors excluded from the gated score.
 
 To test a local checkout in OpenCode Desktop, add the local directory URI to `~/.config/opencode/opencode.json(c)`:
 

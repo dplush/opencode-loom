@@ -1,6 +1,6 @@
 import ui from "@opencode/ui";
 import { emptyProjectUsageState, emptyTimelineState } from "./format";
-import { formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
+import { formatModelRef, getBool, getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
@@ -311,6 +311,14 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     pendingLiveTimelineThreadId = null;
   }
 
+  function findThreadStatus(threadID: string): string | undefined {
+    for (const snap of maps.snapshotsByProject.values()) {
+      const match = snap.threads.find((t) => t.id === threadID);
+      if (match) return match.status;
+    }
+    return undefined;
+  }
+
   function loadThreadTimeline(threadID: string, silent = false): void {
     if (maps.timelineInFlight.has(threadID)) return;
     // A silent reload requested while a full refresh is in flight (the common
@@ -382,12 +390,15 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
         const prevFormKey = (current.pendingForms ?? []).map((f) => f.formID).join(",");
         const nextFormKey = payloadForms.map((f) => f.formID).join(",");
+        const threadStatus = getString(threadObj, "status") ?? findThreadStatus(threadID);
+        const isWorking = threadStatus !== undefined ? threadStatus === "working" : undefined;
         const nextMessages = parseTimelineMessages(payload);
         const streamFields = mergeTimelineStreamState({
           startMessages,
           startStreamingText,
           current,
           nextMessages,
+          isWorking,
         });
         const nextTimeline = {
           loading: false,
@@ -404,7 +415,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           ...streamFields,
         };
         maps.timelinesByThread.set(threadID, nextTimeline);
-        changed = timelineChanged(current, nextTimeline, { ignoreStreaming: true });
+        changed = timelineChanged(current, nextTimeline, { ignoreStreaming: isWorking !== false });
         if (prevPermKey !== nextPermKey || prevFormKey !== nextFormKey) signals.panel();
       } catch (err) {
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();

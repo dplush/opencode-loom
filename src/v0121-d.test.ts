@@ -22,6 +22,10 @@ import {
   shouldRefreshMissionControlOnPatch,
 } from "../gui/refresh-gate.ts";
 import {
+  applySessionLifecycleToTimeline,
+  applyStepEventToTimeline,
+  classifySessionLifecycleEvent,
+  classifyStepEvent,
   mergeTimelineStreamState,
   timelineChanged,
   type TimelineStateLike,
@@ -314,7 +318,158 @@ test("v0.12.1-d H7: timelineChanged with ignoreStreaming skips identical silent 
 
   const bridgeSrc = readGui("rpc-bridge.ts");
   assert.ok(bridgeSrc.includes("mergeTimelineStreamState({"));
-  assert.ok(bridgeSrc.includes("timelineChanged(current, nextTimeline, { ignoreStreaming: true })"));
+  assert.ok(bridgeSrc.includes("timelineChanged(current, nextTimeline, { ignoreStreaming: isWorking !== false })"));
+  assert.ok(bridgeSrc.includes("isWorking,"));
+});
+
+test("v0.12.1-d step/turn events: real host names and two consecutive turns reset tool label and timer", () => {
+  // Real host names from @opencode/client types.d.ts
+  assert.equal(classifyStepEvent("session.step.started"), "start");
+  assert.equal(classifyStepEvent("session.step.streamed"), "other");
+  assert.equal(classifyStepEvent("session.step.first-token"), "other");
+  assert.equal(classifyStepEvent("session.step.ended"), "end");
+  assert.equal(classifyStepEvent("session.step.failed"), "end");
+  // Existing aliases stay recognized.
+  for (const alias of [
+    "session.step.finish",
+    "session.step.finished",
+    "session.step.done",
+    "session.step.completed",
+    "session.step.end",
+    "session.step.stop",
+  ]) {
+    assert.equal(classifyStepEvent(alias), "end", `expected end for alias ${alias}`);
+  }
+
+  assert.equal(classifySessionLifecycleEvent("session.execution.started"), "turn_start");
+  assert.equal(classifySessionLifecycleEvent("session.idle"), "turn_end");
+  assert.equal(classifySessionLifecycleEvent("session.execution.succeeded"), "turn_end");
+  assert.equal(classifySessionLifecycleEvent("session.execution.failed"), "turn_end");
+  assert.equal(classifySessionLifecycleEvent("session.execution.interrupted"), "turn_end");
+  assert.equal(classifySessionLifecycleEvent("session.updated"), "other");
+
+  // Turn 1
+  let timeline = makeTimelineState({ streamingText: "", activeToolLabel: undefined, streamingStartedAt: undefined });
+  timeline = applySessionLifecycleToTimeline(timeline, "session.execution.started").next;
+  assert.equal(timeline.activeToolLabel, undefined);
+  assert.equal(timeline.streamingStartedAt, undefined);
+
+  timeline = applyStepEventToTimeline(timeline, {
+    eventType: "session.step.started",
+    toolName: "shell",
+    tool: "shell",
+    nowMs: 1000,
+  });
+  assert.equal(timeline.activeToolLabel, "shell");
+  assert.equal(timeline.streamingStartedAt, 1000);
+
+  // Delta arrives during turn 1.
+  timeline = { ...timeline, streamingText: "Respuesta 1" };
+
+  // session.step.ended clears activeToolLabel while keeping timer and stream text.
+  timeline = applyStepEventToTimeline(timeline, {
+    eventType: "session.step.ended",
+    nowMs: 1500,
+  });
+  assert.equal(timeline.activeToolLabel, undefined);
+  assert.equal(timeline.streamingStartedAt, 1000);
+  assert.equal(timeline.streamingText, "Respuesta 1");
+
+  // Second step in turn 1 fails -> clears activeToolLabel too.
+  timeline = applyStepEventToTimeline(timeline, {
+    eventType: "session.step.started",
+    toolName: "read",
+    tool: "read",
+    nowMs: 1800,
+  });
+  assert.equal(timeline.activeToolLabel, "read");
+  assert.equal(timeline.streamingStartedAt, 1000);
+  timeline = applyStepEventToTimeline(timeline, {
+    eventType: "session.step.failed",
+    nowMs: 2000,
+  });
+  assert.equal(timeline.activeToolLabel, undefined);
+  assert.equal(timeline.streamingStartedAt, 1000);
+
+  // End of turn 1 clears activeToolLabel and streamingStartedAt, keeps streamingText until reload.
+  const turn1End = applySessionLifecycleToTimeline(timeline, "session.execution.succeeded");
+  assert.equal(turn1End.cleared, true);
+  assert.equal(turn1End.next.activeToolLabel, undefined);
+  assert.equal(turn1End.next.streamingStartedAt, undefined);
+  assert.equal(turn1End.next.streamingText, "Respuesta 1");
+
+  // Reload confirms turn 1 final message with isWorking=false -> no duplication, clean stream state.
+  const turn1FinalMessages = [
+    ...timeline.messages,
+    { id: "m2", role: "assistant", text: "Respuesta 1", tools: ["shell"], createdAt: 2100 },
+  ];
+  const afterTurn1Reload = mergeTimelineStreamState({
+    startMessages: timeline.messages,
+    startStreamingText: "Respuesta 1",
+    current: turn1End.next,
+    nextMessages: turn1FinalMessages,
+    isWorking: false,
+  });
+  assert.equal(afterTurn1Reload.streamingText, "");
+  assert.equal(afterTurn1Reload.activeToolLabel, undefined);
+  assert.equal(afterTurn1Reload.streamingStartedAt, undefined);
+  timeline = { ...turn1End.next, messages: turn1FinalMessages, ...afterTurn1Reload };
+
+  // Turn 2 starts fresh: new streamingStartedAt (5000), not turn 1's (1000).
+  timeline = applySessionLifecycleToTimeline(
+    { ...timeline, activeToolLabel: "stale", streamingStartedAt: 1000 },
+    "session.execution.started",
+  ).next;
+  assert.equal(timeline.activeToolLabel, undefined);
+  assert.equal(timeline.streamingStartedAt, undefined);
+
+  timeline = applyStepEventToTimeline(timeline, {
+    eventType: "session.step.started",
+    toolName: "edit",
+    tool: "edit",
+    nowMs: 5000,
+  });
+  assert.equal(timeline.activeToolLabel, "edit");
+  assert.equal(timeline.streamingStartedAt, 5000);
+
+  // All turn-end events (idle, failed, interrupted) clear both fields without dropping streamingText.
+  for (const endEvent of ["session.idle", "session.execution.failed", "session.execution.interrupted"]) {
+    const ended = applySessionLifecycleToTimeline(
+      { ...timeline, streamingText: "En curso" },
+      endEvent,
+    );
+    assert.equal(ended.cleared, true, endEvent);
+    assert.equal(ended.next.activeToolLabel, undefined, endEvent);
+    assert.equal(ended.next.streamingStartedAt, undefined, endEvent);
+    assert.equal(ended.next.streamingText, "En curso", endEvent);
+  }
+
+  // Background thread finished while viewing another thread: reload with isWorking=false clears all stale state.
+  const staleBackground = makeTimelineState({
+    streamingText: "Texto pendiente",
+    activeToolLabel: "shell",
+    streamingStartedAt: 1000,
+  });
+  const bgReload = mergeTimelineStreamState({
+    startMessages: staleBackground.messages,
+    startStreamingText: "Texto pendiente",
+    current: staleBackground,
+    nextMessages: staleBackground.messages,
+    isWorking: false,
+  });
+  assert.equal(bgReload.streamingText, "");
+  assert.equal(bgReload.activeToolLabel, undefined);
+  assert.equal(bgReload.streamingStartedAt, undefined);
+  assert.equal(
+    timelineChanged(staleBackground, { ...staleBackground, ...bgReload }, { ignoreStreaming: false }),
+    true,
+    "non-working reload must repaint to remove stale tool label and timer",
+  );
+
+  const eventsSrc = readGui("init-events.ts");
+  assert.ok(eventsSrc.includes("classifyStepEvent(event.type)"));
+  assert.ok(eventsSrc.includes("applyStepEventToTimeline(existing,"));
+  assert.ok(eventsSrc.includes("applySessionLifecycleToTimeline(existing, event.type)"));
 });
 
 // ---------- 3. Mission Control, rate-limit countdown, pendingForms digest, messagesSignature cache ----------

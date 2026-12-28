@@ -41,6 +41,7 @@ import {
   shortPath,
   summarizeToolActivity,
 } from "./server-helpers.ts";
+import { createSessionArchiver } from "./session-archive.ts";
 import {
   buildActiveStep as buildActiveStepImpl,
   extractSessionTokenUsage,
@@ -96,7 +97,7 @@ export interface ProjectsPluginContext {
   readonly session: Pick<
     Plugin.Context["session"],
     "create" | "get" | "remove" | "switchAgent" | "switchModel" | "prompt" | "synthetic" | "interrupt" | "update" | "context"
-  > & Partial<Pick<Plugin.Context["session"], "hook" | "move">> & {
+  > & Partial<Pick<Plugin.Context["session"], "hook" | "move" | "list">> & {
     readonly form: Pick<Plugin.Context["session"]["form"], "list" | "get" | "reply"> &
       Partial<Pick<Plugin.Context["session"]["form"], "create">>;
     readonly instructions: {
@@ -225,12 +226,15 @@ export async function setupProjectsPlugin(
     await clearLegacyContextEntryOnce(thread.sessionID);
   };
 
+  const sessionArchiver = createSessionArchiver({ session: ctx.session, store, nowMs });
+
   const emitChange = async (
     projectID: string,
     reason: string,
     threadID?: string,
     threadPatch?: ThreadRecord | Record<string, unknown>,
   ): Promise<void> => {
+    if (threadID !== undefined) trackBackground(sessionArchiver.hideThread(threadID));
     if (!rpcReg) return;
     const payload: Record<string, unknown> = threadID
       ? { projectID, threadID, reason }
@@ -838,6 +842,7 @@ export async function setupProjectsPlugin(
   trackBackground(autoResolveStaleIdleThreads());
   trackBackground(reconcileRuntime.reconcileStaleWorkingThreads());
   trackBackground(wakeExpiredSnoozedThreads());
+  trackBackground(sessionArchiver.sweep(ctx.location.directory, controller.signal));
   scheduleInterval(autoResolveStaleIdleThreads, autoResolveIntervalMs);
   scheduleInterval(pollOpenProjectPrs, prWatcherIntervalMs);
   scheduleInterval(wakeExpiredSnoozedThreads, snoozeCheckIntervalMs);

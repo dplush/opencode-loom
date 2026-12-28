@@ -4,6 +4,7 @@ import {
   effortOptions,
   joinModelRef,
   keepEffort,
+  mergeCatalog,
   modelOptions,
   providerOptions,
   splitModelRef,
@@ -25,6 +26,26 @@ test("[model-options] la referencia se separa y se recompone sin perder nada", (
   assert.deepEqual(splitModelRef("local/org/coder"), { providerId: "local", modelId: "org/coder", effort: "" });
   assert.deepEqual(splitModelRef(""), { providerId: "", modelId: "", effort: "" });
   assert.equal(joinModelRef("", "", "high"), "", "sin proveedor vuelve al predeterminado");
+});
+
+test("[model-options] el servidor manda sobre la lista de la ventana", () => {
+  const merged = mergeCatalog(
+    [
+      { providerId: "xai", modelId: "grok", name: "Grok viejo", providerName: "xAI", free: true },
+      { providerId: "gone", modelId: "old", name: "Old" },
+    ],
+    [
+      { providerId: "xai", modelId: "grok", name: "Grok" },
+      { providerId: "opencode-go", modelId: "flash", name: "Flash", providerName: "OpenCode Go" },
+      { providerId: "opencode", modelId: "hy-free", name: "" },
+    ],
+  );
+  assert.deepEqual(merged, [
+    { providerId: "xai", modelId: "grok", name: "Grok", providerName: "xAI", free: true },
+    { providerId: "opencode-go", modelId: "flash", name: "Flash", providerName: "OpenCode Go", free: false },
+    { providerId: "opencode", modelId: "hy-free", name: "", providerName: "opencode", free: true },
+  ]);
+  assert.deepEqual(mergeCatalog(CATALOG, []), CATALOG, "sin respuesta del servidor vale la de la ventana");
 });
 
 test("[model-options] cada proveedor sale una vez, con Predeterminado primero", () => {

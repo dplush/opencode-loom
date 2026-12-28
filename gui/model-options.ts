@@ -5,11 +5,34 @@ export interface CatalogModel {
   readonly modelId: string;
   readonly name: string;
   readonly providerName?: string;
+  readonly free?: boolean;
 }
 
 export interface ModelOption {
   value: string;
   label: string;
+}
+
+/**
+ * The window's own list can miss a provider connected while it is open, so the server's answer decides
+ * which models exist and the window's entries only add display details.
+ */
+export function mergeCatalog(
+  windowModels: readonly CatalogModel[],
+  serverModels: readonly CatalogModel[],
+): CatalogModel[] {
+  if (serverModels.length === 0) return [...windowModels];
+  const known = new Map(windowModels.map((entry) => [`${entry.providerId}/${entry.modelId}`, entry]));
+  return serverModels.map((entry) => {
+    const own = known.get(`${entry.providerId}/${entry.modelId}`);
+    return {
+      providerId: entry.providerId,
+      modelId: entry.modelId,
+      name: entry.name || own?.name || "",
+      providerName: entry.providerName || own?.providerName || entry.providerId,
+      free: own?.free ?? entry.modelId.endsWith("-free"),
+    };
+  });
 }
 
 export interface ModelRefParts {

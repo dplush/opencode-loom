@@ -5,7 +5,7 @@ import {
   parseModelTiers,
 } from "./format";
 import { readModelChoices } from "./model-field";
-import { effortLabel, effortOptions, keepEffort, splitModelRef } from "./model-options";
+import { effortLabel, effortOptions, keepEffort, splitModelRef, type CatalogModel } from "./model-options";
 import { resolveTargetPath } from "./target-path";
 import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
 import { repliedFalseErrorMessage } from "./rpc-failure";
@@ -357,7 +357,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       const normalizedCurrent = currentModelRef.includes("#")
         ? currentModelRef.slice(0, currentModelRef.indexOf("#"))
         : currentModelRef;
-      const byProvider = new Map<string, { label: string; entries: ModelEntry[] }>();
+      const byProvider = new Map<string, { label: string; entries: CatalogModel[] }>();
       for (const entry of catalog) {
         const existing = byProvider.get(entry.providerId);
         if (existing) existing.entries.push(entry);
@@ -394,7 +394,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
         const useSubmenus = catalog.length > 18 && providerGroups.length > 1;
         for (const [, group] of providerGroups) {
           const sorted = [...group.entries].sort((a, b) => (a.name || a.modelId).localeCompare(b.name || b.modelId));
-          const mapEntry = (entry: ModelEntry): MenuEntry => {
+          const mapEntry = (entry: CatalogModel): MenuEntry => {
             const ref = `${entry.providerId}/${entry.modelId}`;
             return { id: ref, title: entry.name || entry.modelId, detail: entry.free ? "gratis" : undefined, checked: normalizedCurrent === ref };
           };

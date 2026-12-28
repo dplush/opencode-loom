@@ -2,6 +2,12 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.14.2] - 2026-12-28
+
+### Fixed
+- **Newly connected providers in the model dropdowns:** project settings and the thread model menu list what the server offers, so a provider connected while the window is open (such as OpenCode Go) can be chosen without a restart.
+- **Stale values in open project settings:** fields you have not edited follow the project when it changes elsewhere, so saving no longer brings back old models.
+
 ## [0.14.1] - 2026-12-28
 
 ### Added

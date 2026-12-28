@@ -4,16 +4,18 @@ import {
   effortOptions,
   joinModelRef,
   keepEffort,
+  mergeCatalog,
   modelOptions,
   providerOptions,
   splitModelRef,
+  type CatalogModel,
 } from "./model-options";
-import { getArray, getString } from "./parsers-common";
+import { getArray, getBool, getString } from "./parsers-common";
 import type { ProjectsApp } from "./types";
 
 export interface ModelChoices {
   /** Chat models only: the host catalog also lists image and video models. */
-  readonly catalog: ModelEntry[];
+  readonly catalog: CatalogModel[];
   /** Effort levels by `provider/model`. Empty until the server answers. */
   readonly efforts: Map<string, string[]>;
   /** Changes whenever the choices do: put it in a memo's version. */
@@ -26,6 +28,14 @@ export function readModelChoices(
   catalogVersion: number,
 ): ModelChoices {
   const resource = Server.Resource("/api/model", catalogVersion);
+  const providers = Server.Resource("/api/provider", catalogVersion);
+  const providerNames = new Map<string, string>();
+  for (const row of getArray(providers.json, "data") ?? []) {
+    const id = getString(row, "id");
+    const name = getString(row, "name");
+    if (id && name) providerNames.set(id, name);
+  }
+  const serverModels: CatalogModel[] = [];
   const efforts = new Map<string, string[]>();
   const notChat = new Set<string>();
   for (const row of getArray(resource.json, "data") ?? []) {
@@ -35,6 +45,14 @@ export function readModelChoices(
     const ref = `${providerId}/${modelId}`;
     const type = getString(row, "type");
     if (type && type !== "chat") notChat.add(ref);
+    else if (getBool(row, "enabled") !== false) {
+      serverModels.push({
+        providerId,
+        modelId,
+        name: getString(row, "name") ?? "",
+        providerName: providerNames.get(providerId),
+      });
+    }
     const levels: string[] = [];
     for (const variant of getArray(row, "variants") ?? []) {
       const id = getString(variant, "id");
@@ -43,9 +61,12 @@ export function readModelChoices(
     efforts.set(ref, levels);
   }
   return {
-    catalog: Models.List().filter((entry) => !notChat.has(`${entry.providerId}/${entry.modelId}`)),
+    catalog: mergeCatalog(
+      Models.List().filter((entry) => !notChat.has(`${entry.providerId}/${entry.modelId}`)),
+      serverModels,
+    ),
     efforts,
-    version: `${catalogVersion}:${resource.status}:${resource.generation}`,
+    version: `${catalogVersion}:${resource.status}:${resource.generation}:${providers.status}:${providers.generation}`,
   };
 }
 

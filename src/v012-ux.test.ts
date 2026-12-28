@@ -27,7 +27,7 @@ import {
   isTransientReloadFailure,
   repliedFalseErrorMessage,
 } from "../gui/rpc-failure.ts";
-import { isSettingsDraftDirty, type SettingsDraftFields } from "../gui/settings-dirty.ts";
+import { isSettingsDraftDirty, rebaseDraftField, type SettingsDraftFields } from "../gui/settings-dirty.ts";
 import { threadActionBusyKey } from "../gui/thread-action-state.ts";
 import {
   MAX_PROJECT_INSTRUCTIONS_CHARS,
@@ -588,4 +588,11 @@ test("v0.12 GUI static gate: notifications gate on the opened project and use Fo
   assert.match(publishedBody, /shouldSilence\(snap\.project\.id\)/);
   const transitionBody = extractFunctionBody(notifier, "notifyThreadTransition");
   assert.match(transitionBody, /shouldSilence\(projectID\)/);
+});
+
+test("[settings] un campo sin tocar sigue al proyecto y uno editado se conserva", () => {
+  assert.equal(rebaseDraftField("a/viejo", "a/viejo", "b/nuevo"), "b/nuevo");
+  assert.equal(rebaseDraftField(" a/viejo ", "a/viejo", "b/nuevo"), "b/nuevo");
+  assert.equal(rebaseDraftField("c/mio", "a/viejo", "b/nuevo"), "c/mio");
+  assert.equal(rebaseDraftField("", "", "b/nuevo"), "b/nuevo");
 });

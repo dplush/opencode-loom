@@ -18,6 +18,7 @@ import { registerProjectRowMenu } from "./project-row-menu";
 import { createQuotaController } from "./quota-state";
 import { registerQuotaUi } from "./quota-view";
 import { registerProjectHeaderSlot } from "./sidebar";
+import { rebaseDraftField } from "./settings-dirty";
 import { registerNewThreadDialog } from "./thread-list";
 import type {
   DiffCacheEntry,
@@ -277,7 +278,41 @@ export default plugin.defineWindow((ctx) => {
     diffCache.delete(sessionId);
   }
 
+  /** Keeps open settings from offering old values when the project changes elsewhere. */
+  function rebaseSettingsDraft(previous: ProjectSnapshot, next: ProjectSnapshot): void {
+    const before = previous.project;
+    const after = next.project;
+    const tiersBefore = parseModelTiers(before.modelTiers);
+    const tiersAfter = parseModelTiers(after.modelTiers);
+    const fields: [Editor, string, string][] = [
+      [settingsNameEditor, before.name, after.name],
+      [settingsGoalEditor, before.goal, after.goal],
+      [settingsInstructionsEditor, before.instructions, after.instructions],
+      [settingsCoordinatorModelEditor, formatModelRef(before.coordinatorModel), formatModelRef(after.coordinatorModel)],
+      [settingsThreadModelEditor, formatModelRef(before.threadModel), formatModelRef(after.threadModel)],
+      [settingsTierFastEditor, tiersBefore.fast ?? "", tiersAfter.fast ?? ""],
+      [settingsTierStandardEditor, tiersBefore.standard ?? "", tiersAfter.standard ?? ""],
+      [settingsTierHeavyEditor, tiersBefore.heavy ?? "", tiersAfter.heavy ?? ""],
+      [settingsMaxConcurrentEditor, String(before.maxConcurrentThreads ?? 0), String(after.maxConcurrentThreads ?? 0)],
+      [settingsVerifyCommandEditor, before.verifyCommand ?? "", after.verifyCommand ?? ""],
+    ];
+    for (const [editor, savedBefore, savedAfter] of fields) {
+      if (savedBefore === savedAfter) continue;
+      const text = editor.Text();
+      const rebased = rebaseDraftField(text, savedBefore, savedAfter);
+      if (rebased !== text) editor.SetText(rebased);
+    }
+  }
+
+  function storeSnapshot(snapshot: ProjectSnapshot): void {
+    const previous = maps.snapshotsByProject.get(snapshot.project.id);
+    patches.storeSnapshot(snapshot);
+    if (previous && state.settingsProjectId === snapshot.project.id) rebaseSettingsDraft(previous, snapshot);
+  }
+
   function openProjectSettings(snap: ProjectSnapshot): void {
+    Server.Invalidate("/api/model");
+    Server.Invalidate("/api/provider");
     state.settingsProjectId = snap.project.id;
     maps.snapshotsByProject.set(snap.project.id, snap);
     settingsNameEditor.SetText(snap.project.name);
@@ -322,7 +357,6 @@ export default plugin.defineWindow((ctx) => {
     notifyThreadTransition: desktopNotifier.notifyThreadTransition,
   });
   const {
-    storeSnapshot,
     recomputeProjectSummaryFromSnapshot,
     applyThreadSnapshotUpdate,
     applyIncrementalThreadPatch,
@@ -661,7 +695,10 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
-  Models.Changed.Connect(() => { state.modelsCatalogVersion += 1; fireAllUi(); });
+  const reloadModelCatalog = () => { state.modelsCatalogVersion += 1; fireAllUi(); };
+  Models.Changed.Connect(reloadModelCatalog);
+  Server.OnEvent("model.updated").Connect(reloadModelCatalog);
+  Server.OnEvent("provider.updated").Connect(reloadModelCatalog);
   Diff.Changed.Connect(() => { state.diffRevision += 1; firePanel(); });
   Sessions.RoutedChanged.Connect((session) => {
     const snap = session?.id ? maps.snapshotsBySession.get(session.id) : undefined;

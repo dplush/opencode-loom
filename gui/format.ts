@@ -1,3 +1,4 @@
+import type { CatalogModel } from "./model-options";
 import ui from "@opencode/ui";
 import { formatModelRef, getProp } from "./parsers-common";
 import type {
@@ -23,7 +24,7 @@ export function parseModelTiers(value: unknown): ModelTiersConfig {
   };
 }
 
-export function formatShortModelName(modelRef: string, catalog: ModelEntry[]): string {
+export function formatShortModelName(modelRef: string, catalog: readonly CatalogModel[]): string {
   const trimmed = modelRef.trim();
   if (!trimmed) return "Modelo predeterminado";
   const hashIdx = trimmed.indexOf("#");

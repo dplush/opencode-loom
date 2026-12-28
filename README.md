@@ -8,7 +8,7 @@
 `opencode-loom` brings the **Projects (Coordinator + Parallel Threads)** workflow directly into OpenCode V2 without forking OpenCode or running a second Electron app:
 
 - **One Coordinator chat per project:** drop bugs, ideas, PR reviews, or multi-part tasks into a single conversation. Quick questions are answered inline; substantial work fans out into parallel worker threads.
-- **Native OpenCode Desktop (Rune) UI:** pinned **Projects** sidebar, right-hand **`Hilos | Contexto | Programadas`** overview panel, 1-click embedded thread view with live streaming in the right-hand panel, checklist (`todos`), native **`Chat | Cambios`** diff viewer (`ui.diffView`), and clickable inline thread pills in Coordinator messages.
+- **Native OpenCode Desktop (Rune) UI:** each project is one row of OpenCode's own session list (pin it with **Fijar**, act on it with a right click), right-hand **`Hilos | Contexto | Programadas`** overview panel, 1-click embedded thread view with live streaming in the right-hand panel, checklist (`todos`), native **`Chat | Cambios`** diff viewer (`ui.diffView`), and clickable inline thread pills in Coordinator messages.
 - **Global Mission Control:** a unified inbox across all projects showing the threads that need your attention, backed by `getWorkspaceOverview` and `project_workspace_overview` (also available in the TUI as **Loom: Mission Control** / `/loom-inbox`).
 - **Concurrency queue & dependencies:** per-project `maxConcurrentThreads` queues extra threads until a slot frees up, and threads can wait on prerequisites with `dependsOn`. When threads share a directory (`isolate: false`), a file-collision guard detects overlapping edits before they clobber each other.
 - **Snooze, reminders & rate-limit recovery:** defer a thread with `snoozeThread` / `project_snooze_thread` to get reminded later, and let the event loop back off and retry when a provider rate-limits (HTTP `429`).
@@ -62,7 +62,7 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 
 ## Quick Start
 
-1. Open the left sidebar → **Proyectos** → **`+`** (or press `Ctrl/Cmd+P` → **Proyectos: Nuevo proyecto**).
+1. Open **Inicio** → **+ Nuevo proyecto** (or press `Ctrl/Cmd+P` → **Proyectos: Nuevo proyecto**).
 2. Name your project, point it at a local repository, and add standing instructions.
 3. Open **⚙ Ajustes** to configure your model tiers (`fast`, `standard`, `heavy`) and inspect token/cost usage.
 4. Talk to the Coordinator as your chief of staff — or launch threads manually (`+`), branch side thoughts with `/btw`, fork a thread with `/fork`, or ask the Coordinator to clean up idle threads.

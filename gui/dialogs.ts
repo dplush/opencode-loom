@@ -174,6 +174,12 @@ export function registerProjectDialogsAndMenus(
     });
   }
 
+  // Snapshots load per opened project; the summaries cover the Coordinators of the rest.
+  const isOutsideProjects = (sessionId: string): boolean =>
+    Boolean(sessionId) &&
+    !maps.snapshotsBySession.has(sessionId) &&
+    !state.projects.some((project) => project.coordinatorSessionID === sessionId);
+
   // Session row context menu items
   ctx.AddMenuItem({
     menu: "session.row",
@@ -181,7 +187,7 @@ export function registerProjectDialogsAndMenus(
     title: "Convertir en proyecto (Loom)",
     icon: "folder-add-left",
     order: 20,
-    when: (sessionId) => Boolean(sessionId) && !maps.snapshotsBySession.has(sessionId),
+    when: isOutsideProjects,
     run: (sessionId) => adoptSessionFromRow(sessionId),
   });
 
@@ -191,7 +197,7 @@ export function registerProjectDialogsAndMenus(
     title: "Mover a proyecto (Loom)...",
     icon: "branch",
     order: 21,
-    when: (sessionId) => Boolean(sessionId) && !maps.snapshotsBySession.has(sessionId),
+    when: isOutsideProjects,
     run: (sessionId) => moveSessionFromRow(sessionId),
   });
 

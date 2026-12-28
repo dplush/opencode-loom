@@ -565,7 +565,6 @@ export interface ProjectsApp {
   handleDeleteAutomation(projectID: string, automationId: string): void;
   loadProjectUsage(projectID: string, force?: boolean): void;
 
-  handleToggleProjectPin(project: ProjectSummary): void;
   handleToggleProjectPause(project: ProjectSummary): void;
   handleArchiveProject(project: ProjectSummary): void;
   handleUnarchiveProject(project: ProjectSummary): void;

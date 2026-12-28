@@ -6,7 +6,6 @@ import {
   automationsDigest,
   automationsTabKey,
   contextTabKey,
-  homeProjectsDigest,
   listProjectDigest,
   missionControlKey,
   overviewShellKey,
@@ -19,7 +18,6 @@ import {
 import { renderMissionControlView } from "./mission-control";
 import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
 import { renderConnectionBanner, type createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
-import { resolveProjectColor, resolveProjectIcon } from "./sidebar";
 import { renderThreadDetail } from "./thread-detail";
 import { renderThreadsList } from "./thread-list";
 import type {
@@ -98,170 +96,6 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     storeSnapshot,
     firePanel,
   } = deps;
-
-  // Home screen pinned projects card grid
-  ctx.AddSlot({
-    id: "projects-home",
-    at: "home.main",
-    order: 5,
-    render: (view) => {
-      // Reactive read only; the Memo key is the visible project digest.
-      void sidebarSignal.Version();
-      const projects = state.projects.filter((p) => p.archived !== true);
-      const pinnedProjects = projects.filter((p) => p.pinned);
-      const visibleProjects = pinnedProjects.length > 0 ? pinnedProjects : projects;
-      const heading = pinnedProjects.length > 0 ? "Proyectos fijados" : "Proyectos";
-      const digest = homeProjectsDigest(visibleProjects);
-
-      return view.Memo(
-        "home-projects",
-        digest,
-        () =>
-          ui.col({ w: "full", maxW: 760, px: 16, py: 12, gap: 10 }, [
-            ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-              ui.row({ align: "center", gap: 6 }, [
-                ui.icon("folder", { size: 13, color: "icon-weak" }),
-                ui.text(heading, { size: 12, weight: "semibold", color: "text-muted" }),
-              ]),
-              ui.button({
-                text: "+ Nuevo proyecto",
-                size: "small",
-                variant: "outline",
-                onPress: view.Handler(openNewProjectDialog),
-              }),
-            ]),
-            ...(visibleProjects.length === 0
-              ? [
-                  ui.frame(
-                    {
-                      direction: "row",
-                      w: "full",
-                      px: 14,
-                      py: 12,
-                      radius: 8,
-                      fill: "surface-1",
-                      border: "border-weak",
-                      borderWidth: 1,
-                      align: "center",
-                      justify: "between",
-                      gap: 10,
-                    },
-                    [
-                      ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, [
-                        ui.text("Empieza creando un proyecto", {
-                          size: 13,
-                          weight: "medium",
-                          color: "text-strong",
-                        }),
-                        ui.text(
-                          "Coordina hilos en paralelo con memoria compartida, contexto y diffs.",
-                          { size: 11, color: "text-weak", wrap: true },
-                        ),
-                      ]),
-                      ui.button({
-                        text: "Crear proyecto",
-                        icon: "plus",
-                        size: "small",
-                        variant: "primary",
-                        onPress: view.Handler(openNewProjectDialog),
-                      }),
-                    ],
-                  ),
-                ]
-              : [
-                  ui.row(
-                    {
-                      w: "full",
-                      cols: visibleProjects.length === 1 ? 1 : 2,
-                      gap: 8,
-                      wrap: true,
-                    },
-                    visibleProjects.map((project) => {
-                      const icon = resolveProjectIcon(project.icon);
-                      const color = resolveProjectColor(project.color, project.name);
-                      return ui.frame(
-                        {
-                          key: `home-project-${project.id}`,
-                          direction: "col",
-                          w: "full",
-                          px: 12,
-                          py: 10,
-                          gap: 6,
-                          radius: 8,
-                          fill: "surface-1",
-                          border: "border-weak",
-                          borderWidth: 1,
-                          hover: "surface-hover",
-                          press: "surface-press",
-                          cursor: "pointer",
-                          help: project.directory || project.name,
-                          onPress: view.Handler(() => openProject(project)),
-                        },
-                        [
-                          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                            ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
-                              ui.icon(icon, { size: 14, color, shrink: false }),
-                              ui.text(project.name, {
-                                size: 13,
-                                weight: "medium",
-                                color: "text-strong",
-                                noWrap: true,
-                                truncate: true,
-                                grow: 1,
-                                shrink: true,
-                                minW: 0,
-                              }),
-                            ]),
-                            ui.row({ align: "center", gap: 5, shrink: false }, [
-                              ...(project.workingCount > 0
-                                ? [
-                                    ui.row({ align: "center", gap: 3 }, [
-                                      ui.loader({ size: 10 }),
-                                      ui.text(String(project.workingCount), {
-                                        size: 11,
-                                        color: "text-muted",
-                                        tabular: true,
-                                      }),
-                                    ]),
-                                  ]
-                                : []),
-                              ...(project.waitingCount > 0
-                                ? [
-                                    ui.badge({
-                                      text: `${project.waitingCount} esperando`,
-                                      variant: "warning",
-                                    }),
-                                  ]
-                                : []),
-                              ...(project.workingCount === 0 && project.waitingCount === 0
-                                ? [
-                                    ui.text(
-                                      project.paused ? "pausado" : `${project.totalThreads} hilos`,
-                                      TEXT_FAINT,
-                                    ),
-                                  ]
-                                : []),
-                            ]),
-                          ]),
-                          ...(project.goal
-                            ? [
-                                ui.text(project.goal, {
-                                  size: 11,
-                                  color: "text-weak",
-                                  noWrap: true,
-                                  truncate: true,
-                                }),
-                              ]
-                            : []),
-                        ],
-                      );
-                    }),
-                  ),
-                ]),
-          ]),
-      );
-    },
-  });
 
   // Mission Control panel
   ctx.AddPanel({

@@ -777,6 +777,32 @@ test("getThreadTimeline devuelve todos, activeStep y maneja sessionMissing sin l
   }
 });
 
+test("renombrar un proyecto renombra el chat de su Coordinador, y otros ajustes no lo tocan", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-projects-rename-"));
+  const store = new ProjectStore(path.join(dir, "state.json"));
+  try {
+    const project = makeProject();
+    await store.saveProject(project);
+    const harness = createMockHarness("C:\\Repos\\Alpha");
+    const titles: Array<string | undefined> = [];
+    harness.ctx.session.update = async (input) => {
+      if (input.sessionID === project.coordinatorSessionID && input.title !== undefined) titles.push(input.title);
+    };
+    const dispose = await setupProjectsPlugin(harness.ctx, store);
+    try {
+      await harness.callRpc("updateProject", { projectID: project.id, goal: "Otra meta" });
+      assert.deepEqual(titles, []);
+      await harness.callRpc("updateProject", { projectID: project.id, name: " Nombre nuevo " });
+      assert.deepEqual(titles, ["Nombre nuevo"]);
+    } finally {
+      harness.eventChannel.close();
+      await dispose();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("setThreadModel cambia modelo en sesión y persiste en ThreadRecord incluso si la sesión falta", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-projects-model-"));
   const statePath = path.join(dir, "state.json");

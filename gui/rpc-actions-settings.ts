@@ -240,23 +240,6 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     });
   }
 
-  function handleToggleProjectPin(project: ProjectSummary): void {
-    const nextPinned = !project.pinned;
-    task.spawn(async () => {
-      const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
-        projectID: project.id,
-        pinned: nextPinned,
-      });
-      if (!res.ok) {
-        reportRpcFailure(res, "No se pudo actualizar el proyecto");
-        return;
-      }
-      storeSnapshotFromJson(res.json);
-      toastOk(nextPinned ? "Proyecto fijado" : "Proyecto desfijado");
-      refreshAll();
-    });
-  }
-
   function handleToggleProjectPause(project: ProjectSummary): void {
     const nextPaused = !project.paused;
     task.spawn(async () => {
@@ -278,7 +261,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
         title: `Archivar "${project.name}"`,
-        body: "Se detendrán los hilos en curso y el proyecto se ocultará de la barra lateral. Podrás recuperarlo desde Archivados.",
+        body: "Se detendrán los hilos en curso y el proyecto se ocultará de la barra lateral. Podrás recuperarlo desde Inicio, en Archivados.",
         confirmLabel: "Archivar",
         cancelLabel: "Cancelar",
         destructive: true,
@@ -665,7 +648,6 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     loadAutomations,
     handleCreateAutomation,
     handleDeleteAutomation,
-    handleToggleProjectPin,
     handleToggleProjectPause,
     handleArchiveProject,
     handleUnarchiveProject,

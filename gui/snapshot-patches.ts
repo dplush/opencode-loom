@@ -1,5 +1,6 @@
 import { shouldRunLiveTicker, threadPatchIsVisible } from "./memo-keys";
 import { getString } from "./parsers-common";
+import { planProjectOwners } from "./project-badge";
 import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type {
@@ -47,10 +48,24 @@ export interface SnapshotPatches {
 export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatches {
   const { state, maps, App, Sessions, fireSidebar, firePanel, fireLive, notifyThreadTransition } = deps;
   const registeredOwners = new Map<string, string>();
+  let projectOwners = new Set<string>();
   let lastBadgeValue = -1;
   let liveElapsedTask: TaskHandle | null = null;
 
+  /** Labels each project's row in the host's list, and clears the rows of deleted projects. */
+  function syncProjectOwners(): void {
+    const next = planProjectOwners(state.projects);
+    for (const [sessionID, owner] of next) setOwnerOnce(sessionID, owner.badge, owner.hideFromList);
+    for (const sessionID of projectOwners) {
+      if (next.has(sessionID)) continue;
+      registeredOwners.delete(sessionID);
+      Sessions.SetOwner(sessionID);
+    }
+    projectOwners = new Set(next.keys());
+  }
+
   function updateAppBadge(): void {
+    syncProjectOwners();
     let totalWaiting = 0;
     if (state.projects.length > 0) {
       for (const project of state.projects) {
@@ -99,7 +114,9 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
     maps.initializedProjects.add(snapshot.project.id);
     maps.snapshotsByProject.set(snapshot.project.id, snapshot);
     maps.snapshotsBySession.set(snapshot.project.coordinatorSessionID, snapshot);
-    setOwnerOnce(snapshot.project.coordinatorSessionID, "Proyecto", false);
+    if (!state.projects.some((item) => item.id === snapshot.project.id)) {
+      setOwnerOnce(snapshot.project.coordinatorSessionID, "Proyecto", projectArchived);
+    }
     for (const thread of snapshot.threads) {
       maps.snapshotsBySession.set(thread.sessionID, snapshot);
       setOwnerOnce(thread.sessionID, snapshot.project.name, true);

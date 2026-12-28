@@ -13,7 +13,9 @@ import { createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridg
 import { createSnapshotPatches } from "./snapshot-patches";
 import { registerProjectSettingsDialog } from "./settings";
 import { createSettingsAppAccessors, createSettingsDialogAccessors } from "./settings-state";
-import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
+import { registerHomeProjectsSlot } from "./home-projects";
+import { registerProjectRowMenu } from "./project-row-menu";
+import { registerProjectHeaderSlot } from "./sidebar";
 import { registerNewThreadDialog } from "./thread-list";
 import type {
   DiffCacheEntry,
@@ -593,7 +595,6 @@ export default plugin.defineWindow((ctx) => {
     handleCreateAutomation: rpc.handleCreateAutomation,
     handleDeleteAutomation: rpc.handleDeleteAutomation,
     loadProjectUsage: rpc.loadProjectUsage,
-    handleToggleProjectPin: rpc.handleToggleProjectPin,
     handleToggleProjectPause: rpc.handleToggleProjectPause,
     handleArchiveProject: rpc.handleArchiveProject,
     handleUnarchiveProject: rpc.handleUnarchiveProject,
@@ -716,7 +717,8 @@ export default plugin.defineWindow((ctx) => {
     verifyCommandEditor: settingsVerifyCommandEditor,
     ...createSettingsDialogAccessors(state, () => changed.Fire()),
   });
-  registerSidebarSlot(ctx, app, { onOpenMissionControl: openMissionControl });
+  registerProjectRowMenu(ctx, app);
+  registerHomeProjectsSlot(ctx, { app, sidebarSignal, openMissionControl });
   registerProjectHeaderSlot(ctx, app);
   registerMessageFooterSlot(ctx, app);
 

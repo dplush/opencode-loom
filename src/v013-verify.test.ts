@@ -671,7 +671,7 @@ test("v0.13 GUI static: diálogo al guardar, confirmación en Ajustes, fallo al 
 
   const deleteBody = actions.slice(
     actions.indexOf("function handleDeleteAutomation"),
-    actions.indexOf("function handleToggleProjectPin"),
+    actions.indexOf("function handleToggleProjectPause"),
   );
   assert.match(deleteBody, /getBool\(unwrapRpc\(res\.json\), "deleted"\) === true/);
   assert.match(deleteBody, /toastError\(/);

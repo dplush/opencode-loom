@@ -49,14 +49,16 @@ Runs natively inside OpenCode Desktop's Psychoscript host (contract `1.23`, zero
 - `gui/init.ts` — wires host services (`Server`, `Sessions`, `Tabs`, `Layout`, `Models`, `Diff`, `Workspace`, `Notifications`, `Dialog`, `Menu`, `App`), persistent UI prefs, granular reactive signals (per-project/thread/panel revisions), taskbar badge, compact mode, and delegates commands/events/slots to `init-commands.ts`, `init-events.ts`, and `init-slots.ts`.
 - `gui/init-commands.ts` — registers window commands and abbreviations (`new`, `overview` / `Mod+Shift+P`, `mission-control`, `settings`, `new-thread`, next-waiting shortcuts, `/new-project`, `/btw`, `/fork`, etc.).
 - `gui/init-events.ts` — connects host events: `rpc.projects.` incremental thread-patch application with debounced fallback refresh, streaming `session.text.delta`, connection/visibility signals, and timeline reload scheduling.
-- `gui/init-slots.ts` — registers UI slots (`home.main` projects grid, sidebar, panel tabs, thread detail, artifact preview) with signal-scoped renderers.
+- `gui/init-slots.ts` — registers UI slots (panel tabs, thread detail, artifact preview) with signal-scoped renderers.
 - `gui/types.ts` — shared GUI domain and UI types.
 - `gui/constants.ts` — shared constants (`GROUP_ORDER`, text styles, `PROJECT_ICON_CHOICES`, `PROJECT_COLOR_CHOICES`, folder color resolution).
 - `gui/parsers.ts` — Psychoscript-safe accessors (`getProp`, `getString`, `getNumber`, `getBool`, `getArray`), type guards, RPC payload parsers, and pending permission/form extraction and merging.
 - `gui/format.ts` — model tier parsing, relative/day-time/elapsed/countdown/token/cost/PR-badge formatters, status and context helpers, empty timeline/automation/project-usage state factories.
 - `gui/rpc-bridge.ts` — RPC transport and live state maps, transient reload retries, `server-rpc` revocation recovery with **Abrir Ajustes** CTA, `createRpcBridge`, and connection banner; action groups are delegated to `gui/rpc-actions-threads.ts` (thread lifecycle, permissions/forms, timeline, messages/artifacts) and `gui/rpc-actions-settings.ts` (project creation/update, automations, usage, overview, appearance).
 - `gui/dialogs.ts` — registers project dialogs and session/sidebar action menus (including **Convertir/Mover a proyecto**), with the icon/color appearance picker in the New Project dialog.
-- `gui/sidebar.ts` — renders the pinned **Proyectos** section (`sidebar.section`) with per-project icon/color resolution, blue activity dot, per-project action menus, project header slot, and shared appearance picker.
+- `gui/project-badge.ts` + `gui/project-row-menu.ts` — a project's row in the host's own session list: its live badge, hiding archived projects, and its right-click actions. Loom adds no sidebar section, because the host always places plugin sections above its navigation or at the bottom.
+- `gui/home-projects.ts` — Home grid with every project and the collapsed archived ones.
+- `gui/sidebar.ts` — project header slot, icon/color resolution and the shared appearance picker.
 - `gui/footer.ts` — renders clickable inline thread chips (`session.message.footer`) beneath Coordinator messages.
 - `gui/thread-list.ts` — renders the `Hilos` list with Claude Desktop Projects parity: collapsed `Artefactos >`, `Sin actividad · N` group, merged PR badges, collapsed `Resuelto · N >` pinned at the bottom, filter/sort toolbar, `revealOnHover` quick actions, pending form cards, inline permissions, cleanup actions, and `+ Nuevo hilo`.
 - `gui/thread-list-toolbar.ts` — Hilos filter/sort mode labels, `matchesThreadFilter`, `sortThreads`, compact PR badges, and list PR indicators.

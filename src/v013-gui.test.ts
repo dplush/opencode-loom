@@ -195,14 +195,6 @@ test("v013 memo keys: detail cards key includes pending permission busy state", 
   assert.ok(detailSrc.includes("pendingPermissionBusy:"), "thread detail must feed busy state into detailCardsKey");
 });
 
-test("v013 sidebar: archived dropdown open state is part of the sidebar memo key", () => {
-  const sidebarSrc = readRepo("gui/sidebar.ts");
-  const memoStart = sidebarSrc.indexOf('view.Memo(\n        "sidebar-projects"');
-  assert.ok(memoStart > 0);
-  const memoSlice = sidebarSrc.slice(memoStart, memoStart + 500);
-  assert.ok(memoSlice.includes("archivedProjectsOpen"), "sidebar memo key must include archivedProjectsOpen");
-});
-
 // ---------- 3. delete thread / delete resolved ----------
 
 test("v013 delete thread: cleanup targets only the chosen thread and verifies threadIDs", () => {

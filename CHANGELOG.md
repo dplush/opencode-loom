@@ -2,6 +2,20 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.13.3] - 2026-12-28
+
+### Changed
+- **Native sidebar:** Loom no longer adds its own projects section above the navigation. Each project is its Coordinator's row in OpenCode's session list, which you can pin with **Fijar**. The row's badge shows threads waiting for you, threads at work or a paused project.
+- **Project actions:** new thread, settings, notifications, pause, archive and delete are in the row's right-click menu.
+- **Home:** lists every project, not only the pinned ones, plus the archived ones, and opens Mission Control.
+
+### Removed
+- Loom's own pin toggle, replaced by the host's.
+
+### Fixed
+- Renaming a project renames its Coordinator chat.
+- "Convertir en proyecto" no longer shows on projects that were not opened yet.
+
 ## [0.13.2] - 2026-12-28
 
 ### Added

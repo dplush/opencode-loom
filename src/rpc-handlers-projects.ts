@@ -222,6 +222,15 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         await deps.resumeProject(updated.id);
       }
 
+      if (before && before.name !== updated.name) {
+        try {
+          // The host's session list shows the Coordinator's title as the project's name.
+          await deps.session.update({ sessionID: updated.coordinatorSessionID, title: updated.name });
+        } catch {
+          // Ignore if coordinator session is unavailable.
+        }
+      }
+
       if (coordinatorModelInput !== undefined && coordinatorModelInput.trim() !== "") {
         const parsedCoordModel = parseModelRef(coordinatorModelInput);
         if (parsedCoordModel) {

@@ -90,8 +90,8 @@ const TARGETS = [
   {
     name: "notify",
     file: "src/notify.ts",
-    testFiles: ["src/v012-tests.test.ts", "src/v010.test.ts"],
-    testNamePattern: "\\[notify\\]|v0\\.10 bug #3",
+    testFiles: ["src/v012-tests.test.ts", "src/v010.test.ts", "src/v0121-b.test.ts"],
+    testNamePattern: "\\[notify\\]|v0\\.10 bug #3|\\[v0121-b\\]\\[inf0(?:1-4|1-5|2-h1|2-h8-h9)\\]|\\[v0131\\]",
   },
   {
     name: "lifecycle",

@@ -32,6 +32,8 @@ export interface ThreadRuntimeState {
   markNotifiedInCurrentTurn(threadID: string): void;
   setStepStartedAt(threadID: string, timestamp: number): void;
   getStepStartedAt(threadID: string): number | undefined;
+  setWaitingBackground(threadID: string, waiting: boolean): void;
+  isWaitingBackground(threadID: string): boolean;
   clearThreadTracking(threadID: string): void;
 }
 
@@ -39,11 +41,13 @@ export function createThreadRuntimeState(nowMs: () => number): ThreadRuntimeStat
   const notifiedInCurrentTurn = new Set<string>();
   const turnStartedAtByThread = new Map<string, number>();
   const stepStartedAtByThread = new Map<string, number>();
+  const waitingBackgroundThreads = new Set<string>();
   const NOTIFY_FALLBACK_DEDUP_MS = 30000;
 
   return {
     markTurnStarted(threadID: string, timestamp: number = nowMs()): void {
       notifiedInCurrentTurn.delete(threadID);
+      waitingBackgroundThreads.delete(threadID);
       turnStartedAtByThread.set(threadID, timestamp);
       stepStartedAtByThread.set(threadID, timestamp);
     },
@@ -64,8 +68,16 @@ export function createThreadRuntimeState(nowMs: () => number): ThreadRuntimeStat
     getStepStartedAt(threadID: string): number | undefined {
       return stepStartedAtByThread.get(threadID) ?? turnStartedAtByThread.get(threadID);
     },
+    setWaitingBackground(threadID: string, waiting: boolean): void {
+      if (waiting) waitingBackgroundThreads.add(threadID);
+      else waitingBackgroundThreads.delete(threadID);
+    },
+    isWaitingBackground(threadID: string): boolean {
+      return waitingBackgroundThreads.has(threadID);
+    },
     clearThreadTracking(threadID: string): void {
       notifiedInCurrentTurn.delete(threadID);
+      waitingBackgroundThreads.delete(threadID);
       turnStartedAtByThread.delete(threadID);
       stepStartedAtByThread.delete(threadID);
     },
@@ -240,13 +252,22 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     const siblingIDs: string[] = [];
     for (const sibling of threads) {
       if (signal.aborted) return;
-      if (!sibling.collisions?.some((item) => finishedSet.has(item.otherThreadID))) continue;
+      if (!sibling.collisions || sibling.collisions.length === 0) continue;
+      if (
+        !finishedSet.has(sibling.id) &&
+        !sibling.collisions.some((item) => finishedSet.has(item.otherThreadID))
+      ) {
+        continue;
+      }
       siblingIDs.push(sibling.id);
     }
     if (siblingIDs.length === 0) return;
     const cleared = await store.mutateThreads(siblingIDs, (current) => {
       const existing = current.collisions ?? [];
-      const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
+      if (existing.length === 0) return undefined;
+      const remaining = finishedSet.has(current.id)
+        ? []
+        : existing.filter((item) => !finishedSet.has(item.otherThreadID));
       return remaining.length === existing.length
         ? undefined
         : {
@@ -620,6 +641,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       snoozeNote: undefined,
       rateLimitedUntil: undefined,
       verifyAttempts: undefined,
+      pendingCompletion: undefined,
       updatedAt: now,
     }));
     if (!updated) return undefined;
@@ -642,6 +664,52 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       }
       throw error;
     }
+  };
+
+  const resolveThread = async (input: {
+    readonly threadID: string;
+    readonly cleanupWorktree?: boolean;
+    readonly subtitle?: string;
+  }): Promise<ThreadRecord | undefined> => {
+    const existing = await store.getThread(input.threadID);
+    if (!existing) return undefined;
+
+    const wasWorking = existing.status === "working";
+    let removedWorktree = false;
+    if (input.cleanupWorktree && existing.worktreeDirectory) {
+      removedWorktree = await removeCleanGitWorktree(existing.directory, existing.worktreeDirectory);
+    }
+
+    const updated = await store.mutateThread(input.threadID, (current) => ({
+      ...current,
+      status: "resolved",
+      subtitle: input.subtitle ?? "Resuelto",
+      waitingReason: undefined,
+      snoozedUntil: undefined,
+      snoozeNote: undefined,
+      rateLimitedUntil: undefined,
+      pendingCompletion: undefined,
+      collisions: undefined,
+      worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
+      updatedAt: nowMs(),
+    }));
+    if (!updated) return undefined;
+
+    if (wasWorking && existing.sessionID) {
+      try {
+        await ctx.session.interrupt({ sessionID: existing.sessionID, resume: false });
+      } catch {
+        /* Best-effort interrupt if session is already gone or idle. */
+      }
+    }
+
+    state.clearThreadTracking(updated.id);
+    deps.clearNotifyCooldown(updated.id);
+    await clearCollisionsWithThread(updated.projectID, [updated.id]);
+    await deps.syncCoordinatorContext(updated.projectID);
+    await deps.emitChange(updated.projectID, "thread_resolved", updated.id, updated);
+    await drainProjectQueue(updated.projectID);
+    return updated;
   };
 
   const cleanupThreads = async (input: {
@@ -679,7 +747,13 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
 
     const finishCleanup = async (ids: string[], eventReason: string): Promise<void> => {
       const idSet = new Set(ids);
-      if (threads.some((t) => t.collisions?.some((c) => idSet.has(c.otherThreadID)))) {
+      if (
+        threads.some(
+          (t) =>
+            (idSet.has(t.id) && (t.collisions?.length ?? 0) > 0) ||
+            t.collisions?.some((c) => idSet.has(c.otherThreadID)),
+        )
+      ) {
         await clearCollisionsWithThread(project.id, ids);
       }
       await deps.syncCoordinatorContext(project.id);
@@ -712,7 +786,11 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     const resolvedIDs: string[] = [];
     const subtitle = input.resolvedSubtitle ?? "Resuelto (limpieza)";
     const removedWorktreeByID = new Map<string, boolean>();
+    const workingSessionByID = new Map<string, string>();
     for (const thread of matching) {
+      if (thread.status === "working" && thread.sessionID) {
+        workingSessionByID.set(thread.id, thread.sessionID);
+      }
       const removedWorktree = thread.worktreeDirectory
         ? await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory)
         : false;
@@ -730,12 +808,29 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
           status: "resolved",
           subtitle,
           waitingReason: undefined,
+          snoozedUntil: undefined,
+          snoozeNote: undefined,
+          rateLimitedUntil: undefined,
+          pendingCompletion: undefined,
+          collisions: undefined,
           worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
           updatedAt: nowMs(),
         };
       },
     );
-    for (const updated of resolved) resolvedIDs.push(updated.id);
+    for (const updated of resolved) {
+      const workingSessionID = workingSessionByID.get(updated.id);
+      if (workingSessionID) {
+        try {
+          await ctx.session.interrupt({ sessionID: workingSessionID, resume: false });
+        } catch {
+          /* Best-effort interrupt if session is already gone or idle. */
+        }
+      }
+      state.clearThreadTracking(updated.id);
+      deps.clearNotifyCooldown(updated.id);
+      resolvedIDs.push(updated.id);
+    }
     if (resolvedIDs.length > 0) await finishCleanup(resolvedIDs, "threads_cleaned");
     return { affected: resolvedIDs.length, threadIDs: resolvedIDs };
   };
@@ -787,6 +882,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
   return {
     spawnThread,
     deliverMessageToThread,
+    resolveThread,
     cleanupThreads,
     snoozeThread,
     unsnoozeThread,

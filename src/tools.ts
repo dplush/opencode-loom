@@ -12,7 +12,6 @@ import {
   readNumber,
   readString,
   readStringArray,
-  removeCleanGitWorktree,
 } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import { registerCrossProjectTools } from "./tools-cross.ts";
@@ -69,6 +68,11 @@ export interface ProjectToolsDeps {
     message: string,
     workingSubtitle: string,
   ) => Promise<ThreadRecord | undefined>;
+  readonly resolveThread: (input: {
+    readonly threadID: string;
+    readonly cleanupWorktree?: boolean;
+    readonly subtitle?: string;
+  }) => Promise<ThreadRecord | undefined>;
   readonly cleanupThreads: (
     input: CleanupThreadsParams,
   ) => Promise<{ affected: number; threadIDs: string[] } | undefined>;
@@ -155,6 +159,24 @@ export function registerProjectTools(
     return {
       content: `Tool "${toolName}" is restricted to the Project Coordinator and cannot be called by worker thread "${workerThread.title}" (${workerThread.id}).`,
     };
+  };
+
+  const requireSameProjectThread = async (
+    sessionID: string,
+    threadID: string,
+  ): Promise<{ readonly thread: ThreadRecord } | { readonly content: string }> => {
+    const callerProject = await store.findProjectBySession(sessionID);
+    if (!callerProject) {
+      return { content: "Current session does not belong to a coordinated project." };
+    }
+    const thread = await store.getThread(threadID);
+    if (!thread) return { content: `Thread ${threadID} not found.` };
+    if (thread.projectID !== callerProject.id) {
+      return {
+        content: `Thread ${threadID} belongs to another project. Use project_manage_external_thread for cross-project actions.`,
+      };
+    }
+    return { thread };
   };
 
   return tool.transform((editor) => {
@@ -262,6 +284,8 @@ export function registerProjectTools(
         const threadID = readString(rawInput, "threadID");
         const message = readString(rawInput, "message");
         if (!threadID || !message) return { content: "threadID and message are required." };
+        const scoped = await requireSameProjectThread(context.sessionID, threadID);
+        if ("content" in scoped) return scoped;
         let updated;
         try {
           updated = await deps.deliverMessageToThread(threadID, message, "Procesando seguimiento");
@@ -337,7 +361,7 @@ export function registerProjectTools(
     editor.add({
       name: "project_report_status",
       description:
-        "Update the current thread's live 1-line subtitle, PR link, and status, and optionally notify the Project Coordinator.",
+        "Update the current thread's live 1-line subtitle, PR link, and status. working and waiting_on_you apply immediately; idle, ready_for_review, and resolved are saved as pending completion and applied when the current turn ends.",
       input: {
         type: "object",
         properties: {
@@ -359,12 +383,16 @@ export function registerProjectTools(
         if (!subtitle) return { content: "subtitle is required." };
         const found = await store.findThreadBySession(context.sessionID);
         if (!found) return { content: "Current session is not a tracked project thread." };
+        if (found.status === "resolved") {
+          return { content: "Thread is already resolved; status update ignored." };
+        }
 
         const requestedStatus = parseThreadStatus(readString(rawInput, "status"));
         const rawPrUrl = readString(rawInput, "prUrl");
         const summary = readString(rawInput, "summary");
         const waitingReason = readString(rawInput, "waitingReason");
         const notifyFlag = readBool(rawInput, "notifyCoordinator");
+        const safeSubtitle = subtitle.trim().slice(0, 120);
         const extractedPr = rawPrUrl?.trim() ? extractPrUrlFromText(rawPrUrl) : undefined;
         let acceptedPr = extractedPr;
         if (acceptedPr && deps.fetchPrInfo) {
@@ -374,22 +402,98 @@ export function registerProjectTools(
           if (!verified) acceptedPr = undefined;
         }
 
+        const isTerminalRequest =
+          requestedStatus === "idle" ||
+          requestedStatus === "ready_for_review" ||
+          requestedStatus === "resolved";
+
+        if (isTerminalRequest && found.status === "working") {
+          const now = nowMs();
+          const deferred = await store.mutateThread(found.id, (current) => {
+            if (current.status === "resolved") return undefined;
+            if (current.status !== "working") return undefined;
+            return {
+              ...current,
+              subtitle: safeSubtitle,
+              ...(acceptedPr
+                ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                : {}),
+              lastReportedSummary: summary?.trim() || current.lastReportedSummary,
+              pendingCompletion: {
+                status: requestedStatus,
+                subtitle: safeSubtitle,
+                ...(summary?.trim() ? { summary: summary.trim() } : {}),
+                ...(acceptedPr
+                  ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                  : {}),
+                ...(notifyFlag !== undefined ? { notifyCoordinator: notifyFlag } : {}),
+                reportedAt: now,
+              },
+              updatedAt: now,
+            };
+          });
+          if (!deferred) {
+            const latest = await store.getThread(found.id);
+            if (latest?.status === "resolved") {
+              return { content: "Thread is already resolved; status update ignored." };
+            }
+            return { content: "Current session is not a tracked project thread." };
+          }
+          await deps.emitChange(deferred.projectID, "thread_status_reported", deferred.id);
+          return {
+            content: `Recorded pending completion "${deferred.title}" -> ${requestedStatus}; it will apply when the current turn ends.`,
+          };
+        }
+
+        if (requestedStatus === "resolved") {
+          const prepared = await store.mutateThread(found.id, (current) => {
+            if (current.status === "resolved") return undefined;
+            return {
+              ...current,
+              ...(acceptedPr
+                ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                : {}),
+              lastReportedSummary: summary?.trim() || current.lastReportedSummary,
+              updatedAt: nowMs(),
+            };
+          });
+          if (!prepared) {
+            return { content: "Thread is already resolved; status update ignored." };
+          }
+          const resolved = await deps.resolveThread({
+            threadID: found.id,
+            subtitle: safeSubtitle,
+          });
+          if (!resolved) return { content: "Current session is not a tracked project thread." };
+          return { content: `Updated thread "${resolved.title}" -> ${resolved.status}: ${resolved.subtitle}` };
+        }
+
         const updated = await store.mutateThread(found.id, (current) => {
+          if (current.status === "resolved") return undefined;
           const nextStatus = requestedStatus ?? current.status;
           return {
             ...current,
             status: nextStatus,
-            subtitle: subtitle.trim().slice(0, 120),
+            subtitle: safeSubtitle,
             waitingReason:
               waitingReason?.trim() || (nextStatus === "waiting_on_you" ? current.waitingReason : undefined),
             ...(acceptedPr
               ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
               : {}),
+            ...(requestedStatus === "working" || requestedStatus === "waiting_on_you"
+              ? { pendingCompletion: undefined }
+              : {}),
             lastReportedSummary: summary?.trim() || current.lastReportedSummary,
             updatedAt: nowMs(),
           };
         });
-        if (!updated) return { content: "Current session is not a tracked project thread." };
+        if (!updated) {
+          const latest = await store.getThread(found.id);
+          if (latest?.status === "resolved") {
+            return { content: "Thread is already resolved; status update ignored." };
+          }
+          return { content: "Current session is not a tracked project thread." };
+        }
 
         if (updated.status === "working") {
           deps.setStepStartedAt(updated.id, updated.updatedAt);
@@ -402,8 +506,7 @@ export function registerProjectTools(
           notifyFlag === true ||
           updated.status === "waiting_on_you" ||
           updated.status === "ready_for_review" ||
-          updated.status === "idle" ||
-          updated.status === "resolved";
+          updated.status === "idle";
 
         if (shouldNotify) {
           const project = await store.getProject(updated.projectID);
@@ -443,30 +546,14 @@ export function registerProjectTools(
         if (denied) return denied;
         const threadID = readString(rawInput, "threadID");
         if (!threadID) return { content: "threadID is required." };
-        const thread = await store.getThread(threadID);
-        if (!thread) return { content: `Thread ${threadID} not found.` };
+        const scoped = await requireSameProjectThread(context.sessionID, threadID);
+        if ("content" in scoped) return scoped;
 
-        let removedWorktree = false;
-        if (readBool(rawInput, "cleanupWorktree") && thread.worktreeDirectory) {
-          removedWorktree = await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
-        }
-
-        const updated = await store.mutateThread(threadID, (current) => ({
-          ...current,
-          status: "resolved",
-          subtitle: "Resuelto",
-          waitingReason: undefined,
-          snoozedUntil: undefined,
-          snoozeNote: undefined,
-          rateLimitedUntil: undefined,
-          worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
-          updatedAt: nowMs(),
-        }));
+        const updated = await deps.resolveThread({
+          threadID,
+          cleanupWorktree: readBool(rawInput, "cleanupWorktree"),
+        });
         if (!updated) return { content: `Thread ${threadID} not found.` };
-        await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
-        await deps.syncCoordinatorContext(updated.projectID);
-        await deps.emitChange(updated.projectID, "thread_resolved", updated.id);
-        await deps.drainProjectQueue(updated.projectID);
         return { content: `Resolved thread ${updated.title} (${updated.id}).` };
       },
     });
@@ -772,6 +859,8 @@ export function registerProjectTools(
         if (durationMinutes === undefined || !Number.isFinite(durationMinutes) || durationMinutes <= 0) {
           return { content: "durationMinutes must be a positive number." };
         }
+        const scoped = await requireSameProjectThread(context.sessionID, threadID);
+        if ("content" in scoped) return scoped;
         const updated = await deps.snoozeThread({ threadID, durationMinutes, note });
         if (!updated) return { content: `Thread ${threadID} not found.` };
         return { content: JSON.stringify(updated, null, 2) };

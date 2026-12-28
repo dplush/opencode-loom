@@ -1,5 +1,9 @@
 import { NotifyCooldownGuard, quoteWorkerData, redactSensitiveText } from "./security.ts";
-import { ThreadNotificationBatcher, type QueuedThreadNotification } from "./server-usage.ts";
+import {
+  formatBatchedCoordinatorNotification,
+  ThreadNotificationBatcher,
+  type QueuedThreadNotification,
+} from "./server-usage.ts";
 import type { ProjectStore } from "./store.ts";
 import type { ThreadRuntimeState } from "./thread-runtime.ts";
 import type { ProjectRecord, ThreadRecord, ThreadStatus } from "./types.ts";
@@ -17,7 +21,8 @@ const URGENT_NOTIFICATION_PATTERNS: readonly RegExp[] = [
   /\bbloque(?:ad[oa]|ado)(?![\p{L}\p{N}])/iu,
   /\bfailed(?![\p{L}\p{N}])/iu,
 ];
-const COLLISION_OTHER_THREAD_PATTERN = /colisi[oó]n[^()]*\((thr_[A-Za-z0-9_]+)\)/i;
+const COLLISION_OTHER_THREAD_PATTERN = /colisi[oó]n.*\((thr_[A-Za-z0-9_]+)\)\s*$/i;
+const MAX_PASSIVE_PER_PROJECT = 50;
 
 export function isUrgentNotificationHeadline(headline: string): boolean {
   return URGENT_NOTIFICATION_PATTERNS.some((pattern) => pattern.test(headline));
@@ -30,7 +35,7 @@ export function isImmediateNotificationStatus(status: ThreadStatus): boolean {
 /**
  * Whether this notification should wake the Coordinator (`resume: true`).
  * Routine turn completions (`idle` without a PR or question) never wake it;
- * they are queued so the Coordinator sees them on its next turn.
+ * they stay in cancellable memory until the Coordinator actually runs a step.
  */
 export function shouldResumeCoordinator(status: ThreadStatus, urgent: boolean): boolean {
   if (status === "waiting_on_you" || status === "ready_for_review" || status === "landing") {
@@ -50,6 +55,13 @@ function isImmediateNotification(thread: ThreadRecord, headline: string): boolea
   return isUrgentNotificationHeadline(headline);
 }
 
+export interface PassiveNotificationDigest {
+  readonly description: string;
+  readonly text: string;
+  readonly metadata: Record<string, unknown>;
+  readonly items: readonly QueuedThreadNotification[];
+}
+
 export interface CoordinatorNotifierDeps {
   readonly ctx: ProjectsPluginContext;
   readonly store: ProjectStore;
@@ -61,6 +73,9 @@ export interface CoordinatorNotifierDeps {
 export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
   const { ctx, store, nowMs, state } = deps;
   const notifyCooldownGuard = new NotifyCooldownGuard();
+  // Non-urgent notices (resume: false) stay here instead of entering the host's
+  // non-cancellable inbox, so resolved threads can never leak stale updates.
+  const passiveByProject = new Map<string, Map<string, QueuedThreadNotification>>();
 
   const isLiveThread = async (threadID: string): Promise<ThreadRecord | undefined> => {
     const fresh = await store.getThread(threadID);
@@ -96,21 +111,68 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     return true;
   };
 
+  // Reads a single snapshot per project to avoid TOCTOU windows between items.
+  const filterItemsWithSnapshot = async (
+    projectID: string,
+    candidates: readonly QueuedThreadNotification[],
+  ): Promise<{ readonly project: ProjectRecord | undefined; readonly items: QueuedThreadNotification[] }> => {
+    const snapshot = await store.getSnapshot(projectID);
+    if (
+      !snapshot ||
+      snapshot.project.paused ||
+      snapshot.project.archived === true ||
+      snapshot.project.notifications === "off"
+    ) {
+      return { project: undefined, items: [] };
+    }
+    const threadsByID = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+    const deliverable: QueuedThreadNotification[] = [];
+    for (const item of candidates) {
+      const thread = threadsByID.get(item.threadID);
+      if (!thread || thread.status === "resolved") continue;
+      const relatedThreadID = relatedThreadIDFor(item.headline, item.otherThreadID);
+      if (relatedThreadID) {
+        const other =
+          threadsByID.get(relatedThreadID) ?? (await store.getThread(relatedThreadID));
+        if (!other || other.status === "resolved") continue;
+      }
+      deliverable.push(item);
+    }
+    return { project: snapshot.project, items: deliverable };
+  };
+
+  const markThreadNotified = async (threadID: string): Promise<void> => {
+    const notifiedAt = nowMs();
+    state.markNotifiedInCurrentTurn(threadID);
+    await store.mutateThread(threadID, (current) => ({ ...current, lastNotifiedAt: notifiedAt }));
+  };
+
   const notificationBatcher =
     deps.notificationBatchWindowMs > 0
       ? new ThreadNotificationBatcher({
           windowMs: deps.notificationBatchWindowMs,
+          wrapWorkerData: true,
           now: nowMs,
-          shouldDeliver: (item: QueuedThreadNotification) =>
-            isDeliverable(item.threadID, item.headline, item.otherThreadID),
+          filterBatch: async (projectID, candidates) =>
+            (await filterItemsWithSnapshot(projectID, candidates)).items,
           onFlush: async (batch) => {
+            // Re-read the project at delivery time so restartCoordinator updates the target session.
+            const project = await store.getProject(batch.projectID);
+            if (
+              !project ||
+              project.paused ||
+              project.archived === true ||
+              project.notifications === "off"
+            ) {
+              return;
+            }
             const single = batch.items.length === 1 ? batch.items[0] : undefined;
             const resume = batch.items.some((item) =>
               shouldResumeCoordinator(item.status, isUrgentNotificationHeadline(item.headline)),
             );
             try {
               await ctx.session.synthetic({
-                sessionID: batch.coordinatorSessionID,
+                sessionID: project.coordinatorSessionID,
                 description: batch.description,
                 text: batch.text,
                 metadata: {
@@ -126,6 +188,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
                 delivery: "queue",
                 resume,
               });
+              await Promise.all(batch.items.map((item) => markThreadNotified(item.threadID)));
             } catch {
               /* Ignore coordinator notification failures. */
             }
@@ -133,10 +196,72 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
         })
       : undefined;
 
-  const markThreadNotified = async (threadID: string): Promise<void> => {
-    const notifiedAt = nowMs();
-    state.markNotifiedInCurrentTurn(threadID);
-    await store.mutateThread(threadID, (current) => ({ ...current, lastNotifiedAt: notifiedAt }));
+  const enqueuePassive = (item: QueuedThreadNotification): void => {
+    let bucket = passiveByProject.get(item.projectID);
+    if (!bucket) {
+      bucket = new Map();
+      passiveByProject.set(item.projectID, bucket);
+    }
+    const existing = bucket.get(item.threadID);
+    const merged: QueuedThreadNotification = {
+      ...item,
+      branch: item.branch ?? existing?.branch,
+      prUrl: item.prUrl ?? existing?.prUrl,
+      queuedAt: item.queuedAt ?? existing?.queuedAt ?? nowMs(),
+    };
+    bucket.delete(item.threadID);
+    bucket.set(item.threadID, merged);
+    while (bucket.size > MAX_PASSIVE_PER_PROJECT) {
+      const oldestKey = bucket.keys().next().value;
+      if (oldestKey === undefined) break;
+      bucket.delete(oldestKey);
+    }
+  };
+
+  const removeThreadFromPassive = (threadID: string): void => {
+    for (const [projectID, bucket] of passiveByProject) {
+      for (const [entryThreadID, item] of bucket) {
+        if (entryThreadID === threadID || item.otherThreadID === threadID) {
+          bucket.delete(entryThreadID);
+        }
+      }
+      if (bucket.size === 0) {
+        passiveByProject.delete(projectID);
+      }
+    }
+  };
+
+  const drainPassiveForProject = async (
+    projectID: string,
+  ): Promise<PassiveNotificationDigest | undefined> => {
+    const bucket = passiveByProject.get(projectID);
+    if (!bucket || bucket.size === 0) return undefined;
+    passiveByProject.delete(projectID);
+
+    const { project, items } = await filterItemsWithSnapshot(projectID, [...bucket.values()]);
+    if (!project || items.length === 0) return undefined;
+
+    const batch = formatBatchedCoordinatorNotification(
+      projectID,
+      project.coordinatorSessionID,
+      items,
+      { wrapWorkerData: true },
+    );
+    const single = items.length === 1 ? items[0] : undefined;
+    await Promise.all(items.map((item) => markThreadNotified(item.threadID)));
+    return {
+      description: batch.description,
+      text: batch.text,
+      metadata: {
+        source: "opencode-projects",
+        kind: "thread_report",
+        projectID,
+        ...(single !== undefined ? { threadID: single.threadID, status: single.status } : {}),
+        threadIDs: items.map((item) => item.threadID),
+        batchSize: items.length,
+      },
+      items,
+    };
   };
 
   const notifyCoordinator = async (
@@ -157,34 +282,54 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
       return false;
     }
 
+    const urgent = isUrgentNotificationHeadline(headline);
+    const resume = shouldResumeCoordinator(freshThread.status, urgent);
+    const relatedThreadID = relatedThreadIDFor(headline, notifyOptions?.otherThreadID);
+    // Redact before wrapping in <worker-data> so trailing secrets cannot eat the closing tag.
+    const redactedHeadline = redactSensitiveText(headline);
+    const redactedDetails = details !== undefined ? redactSensitiveText(details) : undefined;
+
+    if (!resume) {
+      enqueuePassive({
+        projectID: project.id,
+        coordinatorSessionID: project.coordinatorSessionID,
+        threadID: freshThread.id,
+        threadTitle: freshThread.title,
+        status: freshThread.status,
+        headline: redactedHeadline,
+        ...(redactedDetails !== undefined ? { details: redactedDetails } : {}),
+        ...(freshThread.branch ? { branch: freshThread.branch } : {}),
+        ...(freshThread.prUrl ? { prUrl: freshThread.prUrl } : {}),
+        ...(relatedThreadID !== undefined ? { otherThreadID: relatedThreadID } : {}),
+      });
+      return true;
+    }
+
     if (notificationBatcher !== undefined && !isImmediateNotification(freshThread, headline)) {
-      const relatedThreadID = relatedThreadIDFor(headline, notifyOptions?.otherThreadID);
       notificationBatcher.enqueue({
         projectID: project.id,
         coordinatorSessionID: project.coordinatorSessionID,
         threadID: freshThread.id,
         threadTitle: freshThread.title,
         status: freshThread.status,
-        headline: quoteWorkerData(headline),
-        ...(details !== undefined ? { details: quoteWorkerData(details) } : {}),
+        headline: redactedHeadline,
+        ...(redactedDetails !== undefined ? { details: redactedDetails } : {}),
         ...(freshThread.branch ? { branch: freshThread.branch } : {}),
         ...(freshThread.prUrl ? { prUrl: freshThread.prUrl } : {}),
         ...(relatedThreadID !== undefined ? { otherThreadID: relatedThreadID } : {}),
       });
-      await markThreadNotified(freshThread.id);
       return true;
     }
 
     const lines = [
       `↩ Thread update: "${freshThread.title}" (${freshThread.id})`,
       `Status: ${freshThread.status}`,
-      quoteWorkerData(redactSensitiveText(headline)),
+      quoteWorkerData(redactedHeadline),
     ];
     if (freshThread.branch) lines.push(`Branch: ${freshThread.branch}`);
     if (freshThread.prUrl) lines.push(`PR: ${freshThread.prUrl}`);
-    if (details !== undefined) lines.push("", quoteWorkerData(redactSensitiveText(details)));
+    if (redactedDetails !== undefined) lines.push("", quoteWorkerData(redactedDetails));
 
-    const urgent = isUrgentNotificationHeadline(headline);
     try {
       await ctx.session.synthetic({
         sessionID: project.coordinatorSessionID,
@@ -199,7 +344,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
           status: freshThread.status,
         },
         delivery: "queue",
-        resume: shouldResumeCoordinator(freshThread.status, urgent),
+        resume: true,
       });
       await markThreadNotified(freshThread.id);
       return true;
@@ -213,15 +358,34 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     return notificationBatcher.flushProject(projectID);
   };
 
+  const pendingPassiveCount = (projectID?: string): number => {
+    if (projectID !== undefined) return passiveByProject.get(projectID)?.size ?? 0;
+    let total = 0;
+    for (const bucket of passiveByProject.values()) {
+      total += bucket.size;
+    }
+    return total;
+  };
+
   const clearThread = (threadID: string): void => {
     notifyCooldownGuard.clear(threadID);
+    notificationBatcher?.removeThread(threadID);
+    removeThreadFromPassive(threadID);
   };
 
   const dispose = async (): Promise<void> => {
+    passiveByProject.clear();
     if (notificationBatcher !== undefined) await notificationBatcher.dispose();
   };
 
-  return { notifyCoordinator, flushProject, clearThread, dispose };
+  return {
+    notifyCoordinator,
+    flushProject,
+    drainPassiveForProject,
+    pendingPassiveCount,
+    clearThread,
+    dispose,
+  };
 }
 
 export type CoordinatorNotifier = ReturnType<typeof createCoordinatorNotifier>;

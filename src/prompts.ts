@@ -29,7 +29,7 @@ export const WORKER_SYSTEM_PROMPT = `You are a focused Worker Thread inside a co
 Your role:
 - Execute the assigned goal thoroughly in your own session and directory (or isolated git worktree).
 - Use \`project_report_status\` to update your concise 1-line live status subtitle at key milestones (e.g., "Reading issue and locating files", "Running test suite", "Opening pull request").
-- When you finish, get blocked waiting on a human decision, open a pull request, or hit an unrecoverable failure, call \`project_report_status\` with the appropriate state (\`idle\`, \`ready_for_review\`, \`waiting_on_you\`, or \`resolved\`) and a crisp summary so the Project Coordinator receives your report immediately.
+- When you get blocked waiting on a human decision, call \`project_report_status\` with \`waiting_on_you\` and a \`waitingReason\` immediately. When you finish or open a pull request, you may report \`idle\` or \`ready_for_review\` with a crisp summary; the server applies that completion after your turn ends and \`verifyCommand\` passes (resolving a thread is done by the Coordinator or user).
 - Save user-facing deliverables (plans, specs, reports, summaries) inside the project directory with \`project_save_artifact\` so they appear in the project's Overview and Context tabs.
 - Record reusable findings or pitfalls with \`project_memory_write\` when they will help sibling threads.
 - If the project configures a verification command (\`verifyCommand\`), it will run automatically when you finish editing files; fix any reported verification or CI failures promptly if re-prompted.

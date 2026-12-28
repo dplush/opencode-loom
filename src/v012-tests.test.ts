@@ -2028,12 +2028,14 @@ test("[v012][notify] createCoordinatorNotifier: cooldown, clearThread, filtros y
     assert.ok(other);
 
     assert.equal(await notifier.notifyCoordinator(project, live, "Avance normal"), true);
-    assert.equal(harness.synthetics.length, 1);
-    assert.match(harness.synthetics[0]?.text ?? "", /Avance normal/);
-    assert.match(harness.synthetics[0]?.text ?? "", /<worker-data>Avance normal<\/worker-data>$/);
-    assert.equal((harness.synthetics[0]?.text ?? "").endsWith("\n"), false);
+    assert.equal(harness.synthetics.length, 0, "non-urgent working notices stay in passive memory");
+    const firstDigest = await notifier.drainPassiveForProject("proj_1");
+    assert.ok(firstDigest);
+    assert.match(firstDigest.text, /Avance normal/);
+    assert.match(firstDigest.text, /<worker-data>Avance normal<\/worker-data>$/);
+    assert.equal(firstDigest.text.endsWith("\n"), false);
 
-    // Details are redacted and included for immediate notices.
+    // Details are redacted and wrapped for passive notices too.
     await store.saveThread(makeThread({ id: "thr_detail", projectID: "proj_1", title: "Detail", directory: dir, status: "working", sessionID: "ses_detail" }));
     const detailThread = await store.getThread("thr_detail");
     assert.ok(detailThread);
@@ -2041,19 +2043,19 @@ test("[v012][notify] createCoordinatorNotifier: cooldown, clearThread, filtros y
       await notifier.notifyCoordinator(project, detailThread, "Con detalle", "TOKEN=secret_detail"),
       true,
     );
-    const detailNotice = harness.synthetics.find((item) => /Con detalle/.test(item.text));
-    assert.ok(detailNotice);
-    assert.match(detailNotice.text, /TOKEN=\[REDACTED\]/);
-    assert.ok(!detailNotice.text.includes("secret_detail"));
+    const detailDigest = await notifier.drainPassiveForProject("proj_1");
+    assert.ok(detailDigest);
+    assert.match(detailDigest.text, /TOKEN=\[REDACTED\]/);
+    assert.ok(!detailDigest.text.includes("secret_detail"));
 
     // Same thread/status inside cooldown is dropped.
     assert.equal(await notifier.notifyCoordinator(project, live, "Avance normal"), false);
-    assert.equal(harness.synthetics.length, 2);
+    assert.equal(notifier.pendingPassiveCount("proj_1"), 0);
 
-    // clearThread resets the cooldown so the next notification is delivered.
+    // clearThread resets the cooldown so the next notification is accepted.
     notifier.clearThread("thr_live");
     assert.equal(await notifier.notifyCoordinator(project, live, "Tras limpiar cooldown"), true);
-    assert.equal(harness.synthetics.length, 3);
+    assert.equal(notifier.pendingPassiveCount("proj_1"), 1);
 
     // Deduplicate option rejects threads already notified in the current turn.
     state.markNotifiedInCurrentTurn("thr_live");
@@ -2084,10 +2086,11 @@ test("[v012][notify] createCoordinatorNotifier: cooldown, clearThread, filtros y
       await notifier.notifyCoordinator(project, live, '⚠ Colisión en src/a.ts con "Other" (thr_other)'),
       true,
     );
+    assert.equal(harness.synthetics.length, 1);
 
     // Synthetic failure returns false without throwing.
     harness.failSyntheticSessions.add("ses_coord_1");
-    await store.saveThread(makeThread({ id: "thr_fail", projectID: "proj_1", title: "Fail", directory: dir, status: "working" }));
+    await store.saveThread(makeThread({ id: "thr_fail", projectID: "proj_1", title: "Fail", directory: dir, status: "ready_for_review" }));
     const failing = await store.getThread("thr_fail");
     assert.ok(failing);
     assert.equal(await notifier.notifyCoordinator(project, failing, "Falla synthetic"), false);
@@ -2101,7 +2104,7 @@ test("[v012][notify] notifier con ventana 0 entrega de inmediato sin temporizado
     const store = new ProjectStore(path.join(dir, "state.json"));
     const project = makeProject({ id: "proj_1", directory: dir, coordinatorSessionID: "ses_coord_1" });
     await store.saveProject(project);
-    await store.saveThread(makeThread({ id: "thr_zero", projectID: "proj_1", title: "Zero", directory: dir, status: "working" }));
+    await store.saveThread(makeThread({ id: "thr_zero", projectID: "proj_1", title: "Zero", directory: dir, status: "ready_for_review" }));
     const harness = createV012Harness(dir);
     const notifier = createCoordinatorNotifier({
       ctx: harness.ctx,
@@ -2115,7 +2118,7 @@ test("[v012][notify] notifier con ventana 0 entrega de inmediato sin temporizado
       const thread = await store.getThread("thr_zero");
       assert.ok(thread);
       assert.equal(await notifier.notifyCoordinator(project, thread, "Entrega directa"), true);
-      // With window 0 there is no batcher: the synthetic is delivered without ticking any timer.
+      // With window 0 there is no batcher: wakeable notices are delivered without ticking any timer.
       assert.equal(harness.synthetics.length, 1);
       assert.match(harness.synthetics[0]?.text ?? "", /Entrega directa/);
     } finally {
@@ -2131,8 +2134,8 @@ test("[v012][notify] notifier con ventana de batch: onFlush tolera fallo de synt
     const store = new ProjectStore(path.join(dir, "state.json"));
     const project = makeProject({ id: "proj_1", directory: dir, coordinatorSessionID: "ses_coord_1" });
     await store.saveProject(project);
-    await store.saveThread(makeThread({ id: "thr_b", projectID: "proj_1", title: "Batch", directory: dir, status: "working" }));
-    await store.saveThread(makeThread({ id: "thr_second", projectID: "proj_1", title: "Second", directory: dir, status: "working", sessionID: "ses_second" }));
+    await store.saveThread(makeThread({ id: "thr_b", projectID: "proj_1", title: "Batch", directory: dir, status: "ready_for_review" }));
+    await store.saveThread(makeThread({ id: "thr_second", projectID: "proj_1", title: "Second", directory: dir, status: "ready_for_review", sessionID: "ses_second" }));
     await store.saveThread(makeThread({ id: "thr_wait", projectID: "proj_1", title: "Waiting", directory: dir, status: "waiting_on_you", waitingReason: "revisar", sessionID: "ses_wait" }));
     const harness = createV012Harness(dir);
     const notifier = createCoordinatorNotifier({
@@ -2171,7 +2174,7 @@ test("[v012][notify] notifier con ventana de batch: onFlush tolera fallo de synt
       assert.equal(harness.synthetics.length, 1);
       assert.match(harness.synthetics[0]?.text ?? "", /Reporte batch dos/);
       assert.equal(prop(harness.synthetics[0]?.metadata, "threadID"), "thr_b");
-      assert.equal(prop(harness.synthetics[0]?.metadata, "status"), "working");
+      assert.equal(prop(harness.synthetics[0]?.metadata, "status"), "ready_for_review");
       assert.equal(prop(harness.synthetics[0]?.metadata, "batchSize"), 1);
 
       // Two threads in one window produce a batch notice with threadIDs and no single-thread fields.

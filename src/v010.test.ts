@@ -96,6 +96,7 @@ function createV010Harness(directory: string) {
   const eventQueue: MockEvent[] = [];
   let toolBeforeInvoker: ((event: Record<string, unknown>) => Promise<void>) | undefined;
   let toolAfterInvoker: ((event: Record<string, unknown>) => Promise<void>) | undefined;
+  let stepHook: ((event: { sessionID: string; first: boolean; messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> }) => Promise<void>) | undefined;
   let onRpcEvent: ((name: string, payload: unknown) => Promise<void> | void) | undefined;
   let closed = false;
   let waitingResolve: (() => void) | undefined;
@@ -193,6 +194,14 @@ function createV010Harness(directory: string) {
       interrupt: async () => ({ interrupted: true }),
       update: async () => undefined,
       context: async () => [],
+      hook: async (name, handler) => {
+        if (name === "experimental.step") {
+          stepHook = async (event) => {
+            await Reflect.apply(handler, undefined, [event]);
+          };
+        }
+        return { dispose: async () => undefined };
+      },
       form: {
         list: async () => [],
         get: async () => {
@@ -309,6 +318,15 @@ function createV010Harness(directory: string) {
     }
   };
 
+  const triggerStepHook = async (
+    sessionID: string,
+  ): Promise<Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>> => {
+    if (!stepHook) throw new Error("experimental.step hook must be registered");
+    const messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> = [];
+    await stepHook({ sessionID, first: true, messages });
+    return messages;
+  };
+
   return {
     ctx,
     sessions,
@@ -316,6 +334,7 @@ function createV010Harness(directory: string) {
     rpcEvents,
     triggerToolBefore,
     triggerToolAfter,
+    triggerStepHook,
     invokeTool,
     pushEvent,
     closeEvents,
@@ -564,6 +583,7 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         { subtitle: "Avanzando", notifyCoordinator: true, summary: "avance parcial" },
         "ses_worker_1",
       );
+      // Non-urgent report stays in cancellable memory until experimental.step runs.
       const lookupsAfterEnqueue = liveLookups;
       await store.mutateThread("thr_live", (current) => ({
         ...current,
@@ -571,13 +591,11 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         subtitle: "Resuelto",
         updatedAt: 6000,
       }));
-      // Window has not elapsed yet: nothing delivered.
       assert.equal(harness.synthetics.length, 0);
-      t.mock.timers.tick(60);
-      // The flush re-reads the thread from the store and drops the notice once resolved.
-      await waitRealCondition(() => liveLookups > lookupsAfterEnqueue);
-      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+      const droppedMessages = await harness.triggerStepHook("ses_coord_1");
+      assert.equal(droppedMessages.length, 0);
       assert.equal(harness.synthetics.length, 0);
+      assert.ok(liveLookups >= lookupsAfterEnqueue);
 
       // Immediate notice on an already resolved thread is discarded without any timer.
       await harness.invokeTool(
@@ -592,7 +610,7 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
       );
       assert.equal(harness.synthetics.length, 0);
 
-      // Live threads still receive batched notifications (guard is not over-broad).
+      // Live threads still receive passive notifications via experimental.step (never inbox).
       await store.saveThread(
         makeThread({ id: "thr_other", title: "Otro", directory: dir, sessionID: "ses_worker_3" }),
       );
@@ -603,9 +621,10 @@ test("v0.10 bug #3: resolved threads receive no immediate or batched notificatio
         "ses_worker_3",
       );
       assert.equal(harness.synthetics.length, 0);
-      t.mock.timers.tick(60);
-      await waitRealCondition(() => harness.synthetics.length === 1);
-      assert.match(harness.synthetics[0]?.text ?? "", /sigo trabajando/);
+      const deliveredMessages = await harness.triggerStepHook("ses_coord_1");
+      assert.equal(deliveredMessages.length, 1);
+      assert.match(deliveredMessages[0]?.text ?? "", /sigo trabajando/);
+      assert.equal(harness.synthetics.length, 0);
     } finally {
       harness.closeEvents();
       await dispose();

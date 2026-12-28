@@ -50,6 +50,7 @@ export interface EventHandlerDeps {
     text: string,
     project?: ProjectRecord,
   ) => Promise<ThreadRecord>;
+  readonly clearNotifyThread?: (threadID: string) => void;
 }
 
 function summarizeContextUsage(
@@ -63,11 +64,169 @@ function summarizeContextUsage(
   };
 }
 
-export function createEventHandler(deps: EventHandlerDeps) {
+export function createEventController(deps: EventHandlerDeps) {
   const { ctx, store, nowMs, state } = deps;
   const verifyInFlight = new Set<string>();
 
-  return async (event: { readonly type: string }): Promise<void> => {
+  const finalizeWorkerTurn = async (threadID: string): Promise<void> => {
+    if (verifyInFlight.has(threadID)) return;
+    const freshBeforeVerify = await store.getThread(threadID);
+    if (!freshBeforeVerify || freshBeforeVerify.status !== "working") return;
+
+    let latestUsage: TokenCostSummary | undefined;
+    try {
+      latestUsage = summarizeContextUsage(await ctx.session.context({ sessionID: freshBeforeVerify.sessionID }));
+    } catch {
+      /* ignore */
+    }
+
+    const project = await store.getProject(freshBeforeVerify.projectID);
+    const verifyCommand = project?.verifyCommand?.trim();
+    let verificationPassed = false;
+
+    // F6: only auto-run verifyCommand when it has been user-approved. A
+    // command changed via updateProject (RPC/tool) stays pending until the
+    // user confirms it, and must not execute automatically.
+    if (project && verifyCommand && shouldRunVerifyCommand(project) && (freshBeforeVerify.touchedFiles?.length ?? 0) > 0) {
+      verifyInFlight.add(freshBeforeVerify.id);
+      try {
+        const timeoutMs =
+          project.verifyTimeoutMs !== undefined &&
+          Number.isFinite(project.verifyTimeoutMs) &&
+          project.verifyTimeoutMs > 0
+            ? project.verifyTimeoutMs
+            : DEFAULT_VERIFY_TIMEOUT_MS;
+        const result = await runVerifyCommand(
+          verifyCommand,
+          freshBeforeVerify.worktreeDirectory ?? freshBeforeVerify.directory,
+          timeoutMs,
+        );
+        if (!result.ok) {
+          const latestProject = await store.getProject(project.id);
+          const attempts = freshBeforeVerify.verifyAttempts ?? 0;
+          let recordedAttempts = attempts;
+          if (attempts < 2 && !latestProject?.paused) {
+            const now = nowMs();
+            const retried = await store.mutateThread(freshBeforeVerify.id, (current) =>
+              current.status !== "working"
+                ? undefined
+                : {
+                    ...current,
+                    status: "working",
+                    verifyAttempts: attempts + 1,
+                    subtitle: `Verificación fallida (${attempts + 1}/2)`,
+                    rateLimitedUntil: undefined,
+                    ...(latestUsage ? { usage: latestUsage } : {}),
+                    updatedAt: now,
+                  },
+            );
+            if (!retried) return;
+            recordedAttempts = retried.verifyAttempts ?? attempts + 1;
+            state.markTurnStarted(retried.id, now);
+            await deps.emitChange(project.id, "thread_verify_failed", retried.id, retried);
+            const retryText = `El comando de verificación \`${verifyCommand}\` falló (intento ${attempts + 1}/2). Corrige los errores antes de finalizar:\n\n\`\`\`\n${result.output}\n\`\`\``;
+            try {
+              await deps.promptWithSessionRecovery(retried, retryText, latestProject ?? project);
+              return;
+            } catch {
+              /* fall through */
+            }
+          }
+          const reason = `verifyCommand "${verifyCommand}" falló tras ${recordedAttempts} reintentos`;
+          const exhausted = await store.mutateThread(freshBeforeVerify.id, (current) =>
+            current.status !== "working"
+              ? undefined
+              : {
+                  ...current,
+                  status: "waiting_on_you",
+                  waitingReason: reason,
+                  subtitle: "Verificación fallida",
+                  rateLimitedUntil: undefined,
+                  pendingCompletion: undefined,
+                  ...(latestUsage ? { usage: latestUsage } : {}),
+                  updatedAt: nowMs(),
+                },
+          );
+          if (exhausted) {
+            await deps.afterThreadStopped(exhausted, "thread_verify_exhausted", {
+              project,
+              headline: reason,
+              details: result.output,
+            });
+          }
+          return;
+        }
+        verificationPassed = true;
+      } finally {
+        verifyInFlight.delete(freshBeforeVerify.id);
+      }
+    }
+
+    let appliedNotifyPreference: boolean | undefined;
+    const updated = await store.mutateThread(threadID, (current) => {
+      if (current.status !== "working") return undefined;
+      const pending = current.pendingCompletion;
+      appliedNotifyPreference = pending?.notifyCoordinator;
+      const nextStatus: ThreadStatus = pending
+        ? pending.status
+        : current.prUrl
+          ? "ready_for_review"
+          : "idle";
+      const nextSubtitle = pending
+        ? pending.subtitle
+        : nextStatus === "ready_for_review"
+          ? "PR lista para revisar"
+          : "Turno terminado";
+      const nextSummary = pending?.summary ?? current.lastReportedSummary;
+      const nextPrUrl = pending?.prUrl ?? current.prUrl;
+      const nextPrNumber = pending?.prNumber ?? current.prNumber;
+      return {
+        ...current,
+        status: nextStatus,
+        subtitle: nextSubtitle,
+        ...(nextPrUrl !== undefined ? { prUrl: nextPrUrl } : {}),
+        ...(nextPrNumber !== undefined ? { prNumber: nextPrNumber } : {}),
+        ...(nextSummary !== undefined ? { lastReportedSummary: nextSummary } : {}),
+        ...(nextStatus === "resolved"
+          ? {
+              waitingReason: undefined,
+              snoozedUntil: undefined,
+              snoozeNote: undefined,
+              collisions: undefined,
+            }
+          : {}),
+        pendingCompletion: undefined,
+        rateLimitedUntil: undefined,
+        ...(verificationPassed ? { verifyAttempts: undefined } : {}),
+        ...(latestUsage ? { usage: latestUsage } : {}),
+        updatedAt: nowMs(),
+      };
+    });
+    if (!updated) return;
+
+    if (updated.status === "resolved") {
+      state.clearThreadTracking(updated.id);
+      deps.clearNotifyThread?.(updated.id);
+      await deps.afterThreadStopped(updated, "thread_resolved");
+      return;
+    }
+
+    const shouldNotify = appliedNotifyPreference !== false;
+    await deps.afterThreadStopped(
+      updated,
+      "thread_idle",
+      shouldNotify
+        ? {
+            project,
+            headline: updated.subtitle,
+            details: updated.lastReportedSummary,
+            deduplicate: true,
+          }
+        : undefined,
+    );
+  };
+
+  const handleEvent = async (event: { readonly type: string }): Promise<void> => {
     const sessionID = extractSessionID(event);
     if (!sessionID) return;
     const located = await store.findThreadBySession(sessionID);
@@ -124,6 +283,7 @@ export function createEventHandler(deps: EventHandlerDeps) {
     }
 
     if (event.type === "session.execution.failed") {
+      state.setWaitingBackground(found.id, false);
       const freshFailed = await store.getThread(found.id);
       if (
         freshFailed === undefined ||
@@ -217,6 +377,7 @@ export function createEventHandler(deps: EventHandlerDeps) {
     }
 
     if (event.type === "session.execution.interrupted") {
+      state.setWaitingBackground(found.id, false);
       const updated = await store.mutateThread(found.id, (current) =>
         current.status !== "working"
           ? undefined
@@ -227,119 +388,14 @@ export function createEventHandler(deps: EventHandlerDeps) {
     }
 
     if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
-      if (verifyInFlight.has(found.id)) return;
-      const freshBeforeVerify = await store.getThread(found.id);
-      if (!freshBeforeVerify || freshBeforeVerify.status !== "working") return;
-
-      let latestUsage: TokenCostSummary | undefined;
-      try {
-        latestUsage = summarizeContextUsage(await ctx.session.context({ sessionID: found.sessionID }));
-      } catch {
-        /* ignore */
-      }
-
-      const project = await store.getProject(freshBeforeVerify.projectID);
-      const verifyCommand = project?.verifyCommand?.trim();
-      let verificationPassed = false;
-
-      // F6: only auto-run verifyCommand when it has been user-approved. A
-      // command changed via updateProject (RPC/tool) stays pending until the
-      // user confirms it, and must not execute automatically.
-      if (project && verifyCommand && shouldRunVerifyCommand(project) && (freshBeforeVerify.touchedFiles?.length ?? 0) > 0) {
-        verifyInFlight.add(freshBeforeVerify.id);
-        try {
-          const timeoutMs =
-            project.verifyTimeoutMs !== undefined &&
-            Number.isFinite(project.verifyTimeoutMs) &&
-            project.verifyTimeoutMs > 0
-              ? project.verifyTimeoutMs
-              : DEFAULT_VERIFY_TIMEOUT_MS;
-          const result = await runVerifyCommand(
-            verifyCommand,
-            freshBeforeVerify.worktreeDirectory ?? freshBeforeVerify.directory,
-            timeoutMs,
-          );
-          if (!result.ok) {
-            const latestProject = await store.getProject(project.id);
-            const attempts = freshBeforeVerify.verifyAttempts ?? 0;
-            let recordedAttempts = attempts;
-            if (attempts < 2 && !latestProject?.paused) {
-              const now = nowMs();
-              const retried = await store.mutateThread(freshBeforeVerify.id, (current) =>
-                current.status !== "working"
-                  ? undefined
-                  : {
-                      ...current,
-                      status: "working",
-                      verifyAttempts: attempts + 1,
-                      subtitle: `Verificación fallida (${attempts + 1}/2)`,
-                      rateLimitedUntil: undefined,
-                      ...(latestUsage ? { usage: latestUsage } : {}),
-                      updatedAt: now,
-                    },
-              );
-              if (!retried) return;
-              recordedAttempts = retried.verifyAttempts ?? attempts + 1;
-              state.markTurnStarted(retried.id, now);
-              await deps.emitChange(project.id, "thread_verify_failed", retried.id, retried);
-              const retryText = `El comando de verificación \`${verifyCommand}\` falló (intento ${attempts + 1}/2). Corrige los errores antes de finalizar:\n\n\`\`\`\n${result.output}\n\`\`\``;
-              try {
-                await deps.promptWithSessionRecovery(retried, retryText, latestProject ?? project);
-                return;
-              } catch {
-                /* fall through */
-              }
-            }
-            const reason = `verifyCommand "${verifyCommand}" falló tras ${recordedAttempts} reintentos`;
-            const exhausted = await store.mutateThread(freshBeforeVerify.id, (current) =>
-              current.status !== "working"
-                ? undefined
-                : {
-                    ...current,
-                    status: "waiting_on_you",
-                    waitingReason: reason,
-                    subtitle: "Verificación fallida",
-                    rateLimitedUntil: undefined,
-                    ...(latestUsage ? { usage: latestUsage } : {}),
-                    updatedAt: nowMs(),
-                  },
-            );
-            if (exhausted) {
-              await deps.afterThreadStopped(exhausted, "thread_verify_exhausted", {
-                project,
-                headline: reason,
-                details: result.output,
-              });
-            }
-            return;
-          }
-          verificationPassed = true;
-        } finally {
-          verifyInFlight.delete(freshBeforeVerify.id);
-        }
-      }
-
-      const updated = await store.mutateThread(found.id, (current) => {
-        if (current.status !== "working") return undefined;
-        const nextStatus: ThreadStatus = current.prUrl ? "ready_for_review" : "idle";
-        return {
-          ...current,
-          status: nextStatus,
-          subtitle: nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
-          rateLimitedUntil: undefined,
-          ...(verificationPassed ? { verifyAttempts: undefined } : {}),
-          ...(latestUsage ? { usage: latestUsage } : {}),
-          updatedAt: nowMs(),
-        };
-      });
-      if (updated) {
-        await deps.afterThreadStopped(updated, "thread_idle", {
-          project,
-          headline: updated.subtitle,
-          details: updated.lastReportedSummary,
-          deduplicate: true,
-        });
-      }
+      if (state.isWaitingBackground(found.id)) return;
+      await finalizeWorkerTurn(found.id);
     }
   };
+
+  return { handleEvent, finalizeWorkerTurn };
+}
+
+export function createEventHandler(deps: EventHandlerDeps) {
+  return createEventController(deps).handleEvent;
 }

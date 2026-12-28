@@ -154,6 +154,16 @@ export interface ArtifactRecord {
   readonly updatedAt: number;
 }
 
+export interface PendingThreadCompletion {
+  readonly status: "idle" | "ready_for_review" | "resolved";
+  readonly subtitle: string;
+  readonly summary?: string;
+  readonly prUrl?: string;
+  readonly prNumber?: number;
+  readonly notifyCoordinator?: boolean;
+  readonly reportedAt: number;
+}
+
 export interface ThreadRecord {
   readonly id: string;
   readonly projectID: string;
@@ -189,6 +199,7 @@ export interface ThreadRecord {
   readonly lastReportedSummary?: string;
   readonly lastNotifiedAt?: number;
   readonly lastError?: string;
+  readonly pendingCompletion?: PendingThreadCompletion;
 }
 
 export type CrossProjectApprovalKind = "message" | "read" | "manage";

@@ -26,11 +26,34 @@ export interface RefreshGate {
 
 function mergeRequest(previous: RefreshRequest | null, next: RefreshRequest): RefreshRequest {
   const sessionId = next.sessionId ?? previous?.sessionId;
-  const retryAttempt = next.retryAttempt ?? previous?.retryAttempt;
+  const retryAttempt = next.retryAttempt;
   return {
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(retryAttempt !== undefined ? { retryAttempt } : {}),
   };
+}
+
+export interface RefreshCompletionDecision {
+  readonly loading: boolean;
+  readonly flushDeferred: boolean;
+  readonly startNextRun: RefreshRun | null;
+  readonly cancelRetry: boolean;
+}
+
+export function decideRefreshCompletion(
+  nextRun: RefreshRun | null,
+  scheduledTransientRetry: boolean,
+): RefreshCompletionDecision {
+  return {
+    loading: nextRun !== null,
+    flushDeferred: !scheduledTransientRetry,
+    startNextRun: nextRun,
+    cancelRetry: scheduledTransientRetry && nextRun !== null,
+  };
+}
+
+export function shouldRefreshMissionControlOnPatch(missionControlLoaded: boolean): boolean {
+  return missionControlLoaded;
 }
 
 export function createRefreshGate(): RefreshGate {

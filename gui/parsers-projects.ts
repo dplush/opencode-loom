@@ -62,6 +62,14 @@ export function parseProjectSummary(raw: unknown): ProjectSummary | null {
   };
 }
 
+export function parseVerifyCommandPendingConfirmation(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  if (getBool(raw, "verifyCommandPendingConfirmation") !== true) return false;
+  const verifyCommand = getString(raw, "verifyCommand");
+  if (verifyCommand !== undefined && verifyCommand.trim().length === 0) return false;
+  return true;
+}
+
 export function parseWorkspaceOverview(payload: unknown): WorkspaceOverview {
   const root = getProp(payload, "overview") ?? payload;
   const rawProjects = getArray(root, "projects") ?? [];

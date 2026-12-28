@@ -3,6 +3,7 @@ import { renderDetailBanners, renderDetailCards, renderDetailLive, renderDetailM
 import { renderThreadChangesView } from "./thread-changes";
 import { emptyTimelineState, formatDayTimeHeader, formatElapsedTime, formatPrBadgeText, formatQueuedLabel, formatShortModelName, getPrPillFill, getPrStatusColor, getPrStatusTone, statusIcon } from "./format";
 import {
+  cachedMessagesSignature,
   collisionsDigest,
   detailBannersKey,
   detailCardsKey,
@@ -14,7 +15,6 @@ import {
   detailMessagesKey,
   detailStreamingKey,
   formsDigest,
-  messagesSignature,
   permissionsDigest,
   prDigest,
   todosSignature,
@@ -106,6 +106,8 @@ export function renderThreadDetail(
   const busyDeleting = app.getDeletingThreadId() === thread.id;
   const queuedLabel = formatQueuedLabel(thread, snap.threads);
   const prDigestValue = prDigest(thread);
+  const nowMs = Date.now();
+  const liveElapsedTick = app.getLiveElapsedTick();
 
   // ZONE 1: Fixed slim header + compact Chat | Cambios bar
   const headerZone = (): UiNode =>
@@ -283,7 +285,7 @@ export function renderThreadDetail(
   const bannersZone = (): UiNode | null => renderDetailBanners({
     view, app, snap, thread, sessionId, callbacks, timeline,
     combinedPermissions, combinedForms, hasStreamingText, streamingText,
-    dayTimeLabel, activeLabel, elapsedSince, queuedLabel, unsnoozeBusy: actionBusy.unsnooze,
+    dayTimeLabel, activeLabel, elapsedSince, queuedLabel, unsnoozeBusy: actionBusy.unsnooze, nowMs,
   });
   const messagesZone = (): UiNode => renderDetailMessages({
     view, app, snap, thread, sessionId, callbacks, timeline,
@@ -569,6 +571,8 @@ export function renderThreadDetail(
             permissionsCount: combinedPermissions.length,
             formsCount: combinedForms.length,
             actionBusy: actionBusyDigest,
+            liveElapsedTick,
+            nowMs,
           }),
           bannersZone,
         ),
@@ -586,7 +590,7 @@ export function renderThreadDetail(
           `thread-messages-${thread.id}`,
           detailMessagesKey({
             threadId: thread.id,
-            messagesSignature: messagesSignature(timeline.messages),
+            messagesSignature: cachedMessagesSignature(thread.id, timeline.messages),
             loading: timeline.loading,
             loaded: timeline.loaded,
             error: timeline.error ?? "",
@@ -631,7 +635,7 @@ export function renderThreadDetail(
             status: thread.status,
             activeLabel,
             elapsedSince,
-            liveElapsedTick: app.getLiveElapsedTick(),
+            liveElapsedTick,
           }),
           liveZone,
         ),

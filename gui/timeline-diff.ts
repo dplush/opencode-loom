@@ -61,16 +61,91 @@ function sameStrings(a: string[], b: string[]): boolean {
   return true;
 }
 
-export function timelineChanged(prev: TimelineStateLike | undefined, next: TimelineStateLike): boolean {
+export interface TimelineDiffOptions {
+  readonly ignoreStreaming?: boolean;
+}
+
+export interface MergeTimelineStreamInput {
+  readonly startMessages: TimelineMessageLike[];
+  readonly startStreamingText: string;
+  readonly current: TimelineStateLike;
+  readonly nextMessages: TimelineMessageLike[];
+}
+
+export interface MergedTimelineStreamFields {
+  readonly streamingText: string;
+  readonly activeToolLabel?: string;
+  readonly streamingStartedAt?: number;
+}
+
+function lastAssistantMessage(messages: TimelineMessageLike[]): TimelineMessageLike | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === "assistant") return msg;
+  }
+  return undefined;
+}
+
+export function mergeTimelineStreamState(input: MergeTimelineStreamInput): MergedTimelineStreamFields {
+  const { startMessages, startStreamingText, current, nextMessages } = input;
+  const currentStream = current.streamingText ?? "";
+  let nextStreamingText = currentStream;
+
+  if (currentStream.length > 0) {
+    const prevLast = lastAssistantMessage(current.messages);
+    const startLast = lastAssistantMessage(startMessages);
+    const nextLast = lastAssistantMessage(nextMessages);
+    const baselineLast = prevLast ?? startLast;
+    const assistantAdvanced =
+      nextLast !== undefined &&
+      (!baselineLast || baselineLast.id !== nextLast.id || baselineLast.text !== nextLast.text);
+
+    if (assistantAdvanced && nextLast) {
+      const committedText = nextLast.text;
+      const trimmedStream = currentStream.trim();
+      const deltaDuringFlight =
+        startStreamingText.length > 0 && currentStream.startsWith(startStreamingText)
+          ? currentStream.slice(startStreamingText.length)
+          : currentStream;
+
+      if (trimmedStream.length === 0 || committedText.includes(trimmedStream)) {
+        nextStreamingText = "";
+      } else if (committedText.length > 0 && currentStream.startsWith(committedText)) {
+        const remainder = currentStream.slice(committedText.length);
+        nextStreamingText = remainder.trim().length > 0 ? remainder : "";
+      } else if (deltaDuringFlight.trim().length > 0) {
+        nextStreamingText = committedText.includes(deltaDuringFlight.trim())
+          ? ""
+          : deltaDuringFlight;
+      } else {
+        nextStreamingText = "";
+      }
+    }
+  }
+
+  return {
+    streamingText: nextStreamingText,
+    ...(current.activeToolLabel !== undefined ? { activeToolLabel: current.activeToolLabel } : {}),
+    ...(current.streamingStartedAt !== undefined ? { streamingStartedAt: current.streamingStartedAt } : {}),
+  };
+}
+
+export function timelineChanged(
+  prev: TimelineStateLike | undefined,
+  next: TimelineStateLike,
+  options?: TimelineDiffOptions,
+): boolean {
   if (!prev) return true;
   if (prev.loading !== next.loading) return true;
   if (prev.loaded !== next.loaded) return true;
   if ((prev.error ?? null) !== (next.error ?? null)) return true;
   if (prev.sessionMissing !== next.sessionMissing) return true;
   if ((prev.model ?? "") !== (next.model ?? "")) return true;
-  if ((prev.streamingText ?? "") !== (next.streamingText ?? "")) return true;
-  if ((prev.activeToolLabel ?? "") !== (next.activeToolLabel ?? "")) return true;
-  if ((prev.streamingStartedAt ?? 0) !== (next.streamingStartedAt ?? 0)) return true;
+  if (!options?.ignoreStreaming) {
+    if ((prev.streamingText ?? "") !== (next.streamingText ?? "")) return true;
+    if ((prev.activeToolLabel ?? "") !== (next.activeToolLabel ?? "")) return true;
+    if ((prev.streamingStartedAt ?? 0) !== (next.streamingStartedAt ?? 0)) return true;
+  }
 
   const prevStep = prev.activeStep;
   const nextStep = next.activeStep ?? null;

@@ -217,6 +217,7 @@ export interface ThreadRecord {
   touchedFiles?: string[];
   collisions?: FileCollisionWarning[];
   rateLimitedUntil?: number;
+  lastError?: string;
 }
 
 export interface MemoryEntry {
@@ -292,6 +293,7 @@ export interface ProjectRecord {
   threadStartMode?: ThreadStartMode;
   suggestedThreads?: SuggestedThread[];
   setupRecommendations?: SetupRecommendation[];
+  verifyCommandPendingConfirmation?: boolean;
 }
 
 export interface AttentionThreadItem {
@@ -625,6 +627,8 @@ export interface ProjectsApp {
   ) => void;
   getSidebarVersion?: () => number;
   applyProjectSettingPatch?: (projectID: string, patch: ProjectSettingFieldPatch) => void;
+  isConfirmingVerifyCommand?: (projectID: string) => boolean;
+  handleConfirmVerifyCommand?: (projectID: string) => void;
 }
 
 export interface ProjectSettingFieldPatch {

@@ -1,4 +1,4 @@
-import { threadPatchIsVisible } from "./memo-keys";
+import { shouldRunLiveTicker, threadPatchIsVisible } from "./memo-keys";
 import { getString } from "./parsers-common";
 import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
@@ -170,7 +170,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
 
   function ensureLiveElapsedTicker(): void {
     const activeThread = getOpenThreadForActiveProject();
-    if (!activeThread || activeThread.status !== "working") {
+    if (!activeThread || !shouldRunLiveTicker(activeThread.status, activeThread.rateLimitedUntil, Date.now())) {
       if (liveElapsedTask) {
         liveElapsedTask.cancel();
         liveElapsedTask = null;
@@ -181,11 +181,14 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
     liveElapsedTask = task.delay(1, () => {
       liveElapsedTask = null;
       const current = getOpenThreadForActiveProject();
-      if (!current || current.status !== "working") return;
+      if (!current) return;
+      const keepTicking = shouldRunLiveTicker(current.status, current.rateLimitedUntil, Date.now());
+      const hadRateLimit = typeof current.rateLimitedUntil === "number" && current.rateLimitedUntil > 0;
+      if (!keepTicking && !hadRateLimit) return;
       state.liveElapsedTick += 1;
-      // Only the live-status region consumes the tick.
+      // Only the live-status / rate-limit countdown regions consume the tick.
       fireLive();
-      ensureLiveElapsedTicker();
+      if (keepTicking) ensureLiveElapsedTicker();
     });
   }
 

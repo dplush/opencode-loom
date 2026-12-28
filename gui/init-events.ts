@@ -1,6 +1,6 @@
 import { emptyTimelineState } from "./format";
 import { extractEventSessionId, getNumber, getProp, getString } from "./parsers-common";
-import { refreshPlanForEvents } from "./refresh-gate";
+import { refreshPlanForEvents, shouldRefreshMissionControlOnPatch } from "./refresh-gate";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { createStreamCoalescer } from "./stream-buffer";
 import type { ThreadRecord } from "./types";
@@ -53,6 +53,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
   const pendingRpcProjectIds = new Set<string>();
   const pendingRpcReasons = new Set<string>();
   let rpcProjectsDebounceTask: TaskHandle | null = null;
+  let missionControlDebounceTask: TaskHandle | null = null;
 
   // Coalesces streaming deltas to one flush per frame (~30 fps) per thread.
   const streamCoalescer = createStreamCoalescer({
@@ -72,6 +73,17 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
     if (streamCoalescer.hasPending(threadID)) streamCoalescer.flush();
   }
 
+  function scheduleMissionControlRefresh(): void {
+    if (!shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) return;
+    if (missionControlDebounceTask) missionControlDebounceTask.cancel();
+    missionControlDebounceTask = task.delay(RPC_PROJECTS_DEBOUNCE_SEC, () => {
+      missionControlDebounceTask = null;
+      if (shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) {
+        rpc.loadWorkspaceOverview(true);
+      }
+    });
+  }
+
   function scheduleRpcRefresh(evProjectId?: string, evReason?: string): void {
     if (evProjectId) pendingRpcProjectIds.add(evProjectId);
     if (evReason) pendingRpcReasons.add(evReason);
@@ -82,7 +94,13 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       const reasons = Array.from(pendingRpcReasons);
       pendingRpcProjectIds.clear();
       pendingRpcReasons.clear();
-      if (state.missionControlOverview !== null) rpc.loadWorkspaceOverview(true);
+      if (shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) {
+        if (missionControlDebounceTask) {
+          missionControlDebounceTask.cancel();
+          missionControlDebounceTask = null;
+        }
+        rpc.loadWorkspaceOverview(true);
+      }
       const knownProjectIds = new Set<string>(maps.snapshotsByProject.keys());
       for (const project of state.projects) knownProjectIds.add(project.id);
       const plan = refreshPlanForEvents(reasons, bgProjectIds, knownProjectIds);
@@ -106,6 +124,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
     const evThreadId = getString(event.data, "threadID");
     const rawThread = getProp(event.data, "thread");
     if (applyIncrementalThreadPatch(evProjectId, evThreadId, rawThread)) {
+      scheduleMissionControlRefresh();
       return;
     }
     scheduleRpcRefresh(evProjectId, getString(event.data, "reason"));
@@ -186,6 +205,10 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
     if (rpcProjectsDebounceTask) {
       rpcProjectsDebounceTask.cancel();
       rpcProjectsDebounceTask = null;
+    }
+    if (missionControlDebounceTask) {
+      missionControlDebounceTask.cancel();
+      missionControlDebounceTask = null;
     }
     pendingRpcProjectIds.clear();
     pendingRpcReasons.clear();

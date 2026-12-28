@@ -4,8 +4,8 @@ import { formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryLi
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
-import { createRefreshGate, type RefreshRun } from "./refresh-gate";
-import { timelineChanged } from "./timeline-diff";
+import { createRefreshGate, decideRefreshCompletion, type RefreshRun } from "./refresh-gate";
+import { mergeTimelineStreamState, timelineChanged } from "./timeline-diff";
 import { createSettingsActions } from "./rpc-actions-settings";
 import { createSuggestionActions } from "./rpc-actions-suggestions";
 import { createThreadActions } from "./rpc-actions-threads";
@@ -327,6 +327,8 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     if (maps.timelineInFlight.has(threadID)) return;
     maps.timelineInFlight.add(threadID);
     const existing = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
+    const startMessages = existing.messages;
+    const startStreamingText = existing.streamingText ?? "";
     if (!silent) {
       maps.timelinesByThread.set(threadID, { ...existing, loading: true, error: null });
       if (isThreadOpen(threadID)) {
@@ -380,22 +382,29 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
         const prevFormKey = (current.pendingForms ?? []).map((f) => f.formID).join(",");
         const nextFormKey = payloadForms.map((f) => f.formID).join(",");
+        const nextMessages = parseTimelineMessages(payload);
+        const streamFields = mergeTimelineStreamState({
+          startMessages,
+          startStreamingText,
+          current,
+          nextMessages,
+        });
         const nextTimeline = {
           loading: false,
           loaded: true,
           error: null,
           sessionMissing: getBool(payload, "sessionMissing") ?? false,
-          messages: parseTimelineMessages(payload),
+          messages: nextMessages,
           todos: parseTimelineTodos(payload),
           activeStep: parseActiveStep(payload),
           pendingPermissions: payloadPerms,
           pendingForms: payloadForms,
           model,
           updatedAt: Date.now(),
-          streamingText: "",
+          ...streamFields,
         };
         maps.timelinesByThread.set(threadID, nextTimeline);
-        changed = timelineChanged(current, nextTimeline);
+        changed = timelineChanged(current, nextTimeline, { ignoreStreaming: true });
         if (prevPermKey !== nextPermKey || prevFormKey !== nextFormKey) signals.panel();
       } catch (err) {
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
@@ -463,6 +472,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     state.loading = true;
     if (retryAttempt === 0) state.lastError = null;
     let scheduledTransientRetry = false;
+    let scheduledRetryTask: TaskHandle | null = null;
 
     const handleFailure = (label: string, res: RpcErrorLike): boolean => {
       if (isRpcPermissionRevoked(res)) {
@@ -472,7 +482,10 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
       }
       if (isTransientReloadFailure(res) && retryAttempt < 2) {
         scheduledTransientRetry = true;
-        task.delay(0.45, () => refreshAll(explicitSessionId, retryAttempt + 1));
+        scheduledRetryTask = task.delay(0.45, () => {
+          scheduledRetryTask = null;
+          refreshAll(explicitSessionId, retryAttempt + 1);
+        });
         return true;
       }
       state.lastError = `RPC ${label} falló (${res.status}): ${res.error ?? res.text}`;
@@ -523,26 +536,32 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
       } catch (err) {
         state.lastError = String(err);
       } finally {
-        if (scheduledTransientRetry) {
-          refreshGate.finish(token);
-          return;
-        }
-        state.loading = false;
-        callbacks.ensureLiveElapsedTicker();
-        // Only touch the signals whose data changed: sidebar summaries + panel.
-        signals.sidebar();
-        signals.panel();
-        const deferred = Array.from(deferredSilentTimeline);
-        deferredSilentTimeline.clear();
-        if (state.selectedThreadId && !state.rpcBlocked) deferred.push(state.selectedThreadId);
         const nextRun = refreshGate.finish(token);
-        const seen = new Set<string>();
-        for (const threadID of deferred) {
-          if (seen.has(threadID) || state.rpcBlocked) continue;
-          seen.add(threadID);
-          startTimelineLoad(threadID, true);
+        const completion = decideRefreshCompletion(nextRun, scheduledTransientRetry);
+        state.loading = completion.loading;
+        if (completion.flushDeferred) {
+          callbacks.ensureLiveElapsedTicker();
+          // Only touch the signals whose data changed: sidebar summaries + panel.
+          signals.sidebar();
+          signals.panel();
+          const deferred = Array.from(deferredSilentTimeline);
+          deferredSilentTimeline.clear();
+          if (state.selectedThreadId && !state.rpcBlocked) deferred.push(state.selectedThreadId);
+          const seen = new Set<string>();
+          for (const threadID of deferred) {
+            if (seen.has(threadID) || state.rpcBlocked) continue;
+            seen.add(threadID);
+            startTimelineLoad(threadID, true);
+          }
+        } else if (!completion.startNextRun) {
+          signals.sidebar();
+          signals.panel();
         }
-        if (nextRun) runRefresh(nextRun);
+        if (completion.cancelRetry && scheduledRetryTask) {
+          scheduledRetryTask.cancel();
+          scheduledRetryTask = null;
+        }
+        if (completion.startNextRun) runRefresh(completion.startNextRun);
       }
     });
   }

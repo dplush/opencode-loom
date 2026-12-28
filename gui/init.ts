@@ -609,6 +609,8 @@ export default plugin.defineWindow((ctx) => {
     submitThreadReply: rpc.submitThreadReply,
     handleSaveProjectSettings: rpc.handleSaveProjectSettings,
     applyProjectSettingPatch: rpc.applyProjectSettingPatch,
+    isConfirmingVerifyCommand: rpc.isConfirmingVerifyCommand,
+    handleConfirmVerifyCommand: rpc.handleConfirmVerifyCommand,
     handleWriteMemory: rpc.handleWriteMemory,
     handleDeleteMemory: rpc.handleDeleteMemory,
     getSuggestionBusyKey: () => state.suggestionBusyKey,

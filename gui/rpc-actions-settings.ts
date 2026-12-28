@@ -34,6 +34,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   void Toast;
   void callbacks;
   const pendingSettingFields = new Set<string>();
+  const confirmingVerifyProjects = new Set<string>();
   let restartingCoordinator = false;
 
   function syncSettingsFieldsFromProject(project: ProjectRecord): void {
@@ -620,6 +621,34 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     });
   }
 
+  function handleConfirmVerifyCommand(projectID: string): void {
+    if (!projectID || confirmingVerifyProjects.has(projectID)) return;
+    confirmingVerifyProjects.add(projectID);
+    signals.changed();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "confirmVerifyCommand", {
+          projectID,
+        });
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudo confirmar el comando de verificación");
+          return;
+        }
+        const nextSnap = storeSnapshotFromJson(res.json);
+        if (!nextSnap) {
+          toastError("No se pudo recargar el proyecto tras confirmar el comando");
+          return;
+        }
+        syncSettingsFieldsFromProject(nextSnap.project);
+        toastOk("Comando de verificación confirmado");
+        refreshAll();
+      } finally {
+        confirmingVerifyProjects.delete(projectID);
+        signals.all();
+      }
+    });
+  }
+
   return {
     loadAutomations,
     handleCreateAutomation,
@@ -637,5 +666,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     handleDecideCrossProjectApproval,
     loadWorkspaceOverview,
     applyProjectSettingPatch,
+    isConfirmingVerifyCommand: (projectID: string) => confirmingVerifyProjects.has(projectID),
+    handleConfirmVerifyCommand,
   };
 }

@@ -1,69 +1,21 @@
 import ui from "@opencode/ui";
 import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
-import { formatCost, formatTokens, parseModelTiers } from "./format";
+import { parseModelTiers } from "./format";
 import {
   formatInstructionsCounter,
   isInstructionsOverLimit,
 } from "./input-limits";
 import { formatModelRef } from "./parsers-common";
+import { parseVerifyCommandPendingConfirmation } from "./parsers-projects";
 import { isSettingsDraftDirty } from "./settings-dirty";
+import { renderSettingsUsageSection } from "./settings-usage";
 import { renderProjectAppearancePicker } from "./sidebar";
 import type {
   ProjectNotificationSetting,
   ProjectSettingFieldPatch,
   ProjectSnapshot,
-  ProjectUsageSummary,
   ProjectsApp,
 } from "./types";
-
-function shortenChartLabel(label: string, maxLen = 18): string {
-  const trimmed = label.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen - 1)}…`;
-}
-
-function buildUsageChartData(
-  usage: ProjectUsageSummary,
-  snap: ProjectSnapshot,
-): { labels: string[]; values: number[]; tierSummary: string } {
-  const tierByThreadId = new Map<string, string>();
-  for (const thread of snap.threads) {
-    if (thread.tier) tierByThreadId.set(thread.id, thread.tier);
-  }
-
-  const labels: string[] = [];
-  const values: number[] = [];
-  const tokensByTier: Record<string, number> = { fast: 0, standard: 0, heavy: 0 };
-
-  if (usage.coordinatorTokens > 0) {
-    labels.push("Coordinador");
-    values.push(Math.max(0, Math.round(usage.coordinatorTokens)));
-  }
-
-  const sortedThreads = [...usage.threads].sort((a, b) => b.totalTokens - a.totalTokens);
-  for (const entry of sortedThreads) {
-    const tier = tierByThreadId.get(entry.threadID);
-    if (tier && (tier === "fast" || tier === "standard" || tier === "heavy")) {
-      tokensByTier[tier] = (tokensByTier[tier] ?? 0) + Math.max(0, Math.round(entry.totalTokens));
-    }
-  }
-
-  const topThreads = sortedThreads.slice(0, 10);
-  for (const entry of topThreads) {
-    const tier = tierByThreadId.get(entry.threadID);
-    const shortName = shortenChartLabel(entry.title, tier ? 13 : 18);
-    const tierTag = tier === "fast" ? "F" : tier === "standard" ? "S" : tier === "heavy" ? "H" : "";
-    labels.push(tierTag ? `${shortName} (${tierTag})` : shortName);
-    values.push(Math.max(0, Math.round(entry.totalTokens)));
-  }
-
-  const tierParts: string[] = [];
-  if ((tokensByTier.fast ?? 0) > 0) tierParts.push(`fast: ${formatTokens(tokensByTier.fast ?? 0)}`);
-  if ((tokensByTier.standard ?? 0) > 0) tierParts.push(`standard: ${formatTokens(tokensByTier.standard ?? 0)}`);
-  if ((tokensByTier.heavy ?? 0) > 0) tierParts.push(`heavy: ${formatTokens(tokensByTier.heavy ?? 0)}`);
-
-  return { labels, values, tierSummary: tierParts.join(" · ") };
-}
 
 export interface ProjectSettingsOptions {
   maxConcurrentEditor?: Editor;
@@ -131,6 +83,15 @@ export function registerProjectSettingsDialog(
       const usageKey = usageState
         ? `${usageState.loading}:${usageState.loaded}:${usageState.error ?? ""}:${usageState.usage?.totalTokens ?? 0}:${usageState.usage?.totalCost ?? 0}:${usageState.usage?.threads.length ?? 0}`
         : "none";
+      const snapForMemo = settingsProjectId
+        ? app.snapshotsByProject.get(settingsProjectId)
+        : undefined;
+      const verifyPendingMemo = snapForMemo
+        ? parseVerifyCommandPendingConfirmation(snapForMemo.project)
+        : false;
+      const confirmingVerifyMemo = settingsProjectId
+        ? Boolean(app.isConfirmingVerifyCommand?.(settingsProjectId))
+        : false;
       const maxConcurrentVer = maxConcurrentEditor ? maxConcurrentEditor.Version() : 0;
       const verifyCommandVer = verifyCommandEditor ? verifyCommandEditor.Version() : 0;
       const autoFixCi = getAutoFixCi ? getAutoFixCi() : false;
@@ -143,7 +104,7 @@ export function registerProjectSettingsDialog(
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${verifyPendingMemo}:${confirmingVerifyMemo}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -528,19 +489,87 @@ export function registerProjectSettingsDialog(
                 ]),
                 ...(verifyCommandEditor
                   ? [
-                      ui.col({ w: "full", gap: 4 }, [
-                        ui.text("Comando de verificación (verifyCommand)", LABEL_FIELD),
-                        ui.field({
-                          key: "settings-verify-command",
-                          editor: verifyCommandEditor,
-                          placeholder: "Ej. pnpm run check",
-                          mono: true,
-                        }),
-                        ui.text(
-                          "Comando que los hilos ejecutarán para validar cambios antes de marcar la tarea como lista.",
-                          TEXT_FAINT,
-                        ),
-                      ]),
+                      (() => {
+                        const verifyPending = parseVerifyCommandPendingConfirmation(snap.project);
+                        const confirmingVerify = Boolean(
+                          app.isConfirmingVerifyCommand?.(snap.project.id),
+                        );
+                        const verifyDraftChanged =
+                          verifyCommandEditor.Text().trim() !== (snap.project.verifyCommand ?? "").trim();
+                        return ui.col({ w: "full", gap: 4 }, [
+                          ui.text("Comando de verificación (verifyCommand)", LABEL_FIELD),
+                          ui.field({
+                            key: "settings-verify-command",
+                            editor: verifyCommandEditor,
+                            placeholder: "Ej. pnpm run check",
+                            mono: true,
+                          }),
+                          ui.text(
+                            "Comando que los hilos ejecutarán para validar cambios antes de marcar la tarea como lista.",
+                            TEXT_FAINT,
+                          ),
+                          ...(verifyPending
+                            ? [
+                                ui.frame(
+                                  {
+                                    key: "settings-verify-command-pending",
+                                    direction: "col",
+                                    w: "full",
+                                    px: 10,
+                                    py: 8,
+                                    gap: 6,
+                                    radius: 6,
+                                    fill: "status-warning-bg",
+                                    border: "border-weak",
+                                    borderWidth: 1,
+                                  },
+                                  [
+                                    ui.row({ align: "center", gap: 6 }, [
+                                      ui.icon("circle-exclamation", {
+                                        size: 12,
+                                        tone: "warning",
+                                        shrink: false,
+                                      }),
+                                      ui.text(
+                                        "Pendiente de confirmación: este comando no se ejecutará automáticamente hasta aprobarlo.",
+                                        {
+                                          size: 11,
+                                          color: "status-warning",
+                                          wrap: true,
+                                          grow: 1,
+                                          shrink: true,
+                                          minW: 0,
+                                        },
+                                      ),
+                                    ]),
+                                    ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+                                      ...(verifyDraftChanged
+                                        ? [
+                                            ui.text(
+                                              "Guarda los cambios antes de confirmar el nuevo comando.",
+                                              { size: 10, color: "text-weak", wrap: true, grow: 1, shrink: true, minW: 0 },
+                                            ),
+                                          ]
+                                        : [ui.box({ grow: 1 })]),
+                                      ui.button({
+                                        key: "settings-confirm-verify-command",
+                                        text: confirmingVerify ? "Confirmando..." : "Confirmar comando",
+                                        icon: "check",
+                                        size: "small",
+                                        variant: "outline",
+                                        disabled: confirmingVerify || verifyDraftChanged,
+                                        loading: confirmingVerify,
+                                        onPress: view.Handler(() => {
+                                          app.handleConfirmVerifyCommand?.(snap.project.id);
+                                        }),
+                                      }),
+                                    ]),
+                                  ],
+                                ),
+                              ]
+                            : []),
+                        ]);
+                      })(),
                     ]
                   : []),
                 ...(maxConcurrentEditor
@@ -564,221 +593,7 @@ export function registerProjectSettingsDialog(
                 ui.divider(),
 
                 // Usage and cost section
-                ui.col({ w: "full", gap: 8 }, [
-                  ui.row({ w: "full", align: "center", justify: "between" }, [
-                    ui.text("Uso y coste", LABEL_MUTED),
-                    ui.iconButton({
-                      icon: "refresh",
-                      size: "small",
-                      variant: "ghost",
-                      label: "Actualizar uso y coste",
-                      help: "Actualizar estadísticas de uso",
-                      disabled: Boolean(usageState?.loading),
-                      onPress: view.Handler(() => app.loadProjectUsage(snap.project.id, true)),
-                    }),
-                  ]),
-                  ...(usageState?.loading && !usageState.loaded
-                    ? [
-                        ui.row({ w: "full", align: "center", gap: 8, py: 4 }, [
-                          ui.loader({ size: 12 }),
-                          ui.text("Calculando uso y coste...", TEXT_HINT),
-                        ]),
-                      ]
-                    : usageState?.error
-                      ? [
-                          ui.text(usageState.error, TEXT_HINT),
-                        ]
-                      : usageState?.usage
-                        ? [
-                            ui.frame(
-                              {
-                                direction: "col",
-                                w: "full",
-                                px: 10,
-                                py: 8,
-                                gap: 6,
-                                radius: 6,
-                                fill: "surface-1",
-                                border: "border-weak",
-                                borderWidth: 1,
-                              },
-                              [
-                                ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                                  ui.col({ gap: 1 }, [
-                                    ui.text("Tokens totales", TEXT_FAINT),
-                                    ui.text(formatTokens(usageState.usage.totalTokens), {
-                                      size: 14,
-                                      weight: "semibold",
-                                      color: "text-strong",
-                                      tabular: true,
-                                    }),
-                                  ]),
-                                  ui.col({ align: "end", gap: 1 }, [
-                                    ui.text("Coste total", TEXT_FAINT),
-                                    ui.text(formatCost(usageState.usage.totalCost), {
-                                      size: 14,
-                                      weight: "semibold",
-                                      color: "text-strong",
-                                      tabular: true,
-                                    }),
-                                  ]),
-                                ]),
-                                ui.row({ w: "full", align: "center", gap: 10, wrap: true }, [
-                                  ui.text(`Entrada: ${formatTokens(usageState.usage.inputTokens)}`, TEXT_FAINT),
-                                  ui.text(`Salida: ${formatTokens(usageState.usage.outputTokens)}`, TEXT_FAINT),
-                                  ...(usageState.usage.reasoningTokens > 0
-                                    ? [
-                                        ui.text(
-                                          `Razonamiento: ${formatTokens(usageState.usage.reasoningTokens)}`,
-                                          TEXT_FAINT,
-                                        ),
-                                      ]
-                                    : []),
-                                  ...(usageState.usage.cacheReadTokens > 0
-                                    ? [
-                                        ui.text(
-                                          `Caché: ${formatTokens(usageState.usage.cacheReadTokens)}`,
-                                          TEXT_FAINT,
-                                        ),
-                                      ]
-                                    : []),
-                                ]),
-                              ],
-                            ),
-                            ...(usageState.usage.coordinatorTokens > 0 ||
-                            usageState.usage.coordinatorCost > 0
-                              ? [
-                                  ui.row(
-                                    {
-                                      w: "full",
-                                      px: 8,
-                                      py: 5,
-                                      radius: 5,
-                                      fill: "surface-1",
-                                      align: "center",
-                                      justify: "between",
-                                      gap: 8,
-                                    },
-                                    [
-                                      ui.text("Coordinador", {
-                                        size: 11,
-                                        weight: "medium",
-                                        color: "text-strong",
-                                        noWrap: true,
-                                      }),
-                                      ui.row({ align: "center", gap: 8, shrink: false }, [
-                                        ui.text(
-                                          `${formatTokens(usageState.usage.coordinatorTokens)} tok`,
-                                          {
-                                            size: 11,
-                                            color: "text-weaker",
-                                            tabular: true,
-                                            noWrap: true,
-                                          },
-                                        ),
-                                        ui.text(formatCost(usageState.usage.coordinatorCost), {
-                                          size: 11,
-                                          weight: "medium",
-                                          color: "text-strong",
-                                          tabular: true,
-                                          noWrap: true,
-                                        }),
-                                      ]),
-                                    ],
-                                  ),
-                                ]
-                              : []),
-                            ...(usageState.usage.threads.length > 0
-                              ? [
-                                  (() => {
-                                    const chartData = buildUsageChartData(usageState.usage, snap);
-                                    return ui.frame(
-                                      {
-                                        direction: "col",
-                                        w: "full",
-                                        px: 10,
-                                        py: 8,
-                                        gap: 6,
-                                        radius: 6,
-                                        fill: "surface-1",
-                                        border: "border-weak",
-                                        borderWidth: 1,
-                                      },
-                                      [
-                                        ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                                          ui.text("Tokens por hilo", TEXT_FAINT),
-                                          ...(chartData.tierSummary
-                                            ? [ui.text(chartData.tierSummary, TEXT_FAINT)]
-                                            : []),
-                                        ]),
-                                        ui.chart({
-                                          key: "settings-usage-chart",
-                                          w: "full",
-                                          label: "Reparto de tokens por hilo",
-                                          kind: "bar",
-                                          labels: chartData.labels,
-                                          series: [
-                                            {
-                                              name: "Tokens",
-                                              values: chartData.values,
-                                              color: "accent",
-                                            },
-                                          ],
-                                          horizontal: true,
-                                          height: Math.min(220, Math.max(96, chartData.labels.length * 26 + 24)),
-                                        }),
-                                      ],
-                                    );
-                                  })(),
-                                  ui.col({ w: "full", gap: 4 }, [
-                                    ui.text("Desglose por hilo", TEXT_FAINT),
-                                    ...usageState.usage.threads.map((entry) =>
-                                      ui.row(
-                                        {
-                                          key: `usage-${entry.threadID}`,
-                                          w: "full",
-                                          px: 8,
-                                          py: 5,
-                                          radius: 5,
-                                          fill: "surface-1",
-                                          align: "center",
-                                          justify: "between",
-                                          gap: 8,
-                                        },
-                                        [
-                                          ui.text(entry.title, {
-                                            size: 11,
-                                            color: "text-base",
-                                            noWrap: true,
-                                            truncate: true,
-                                            grow: 1,
-                                            shrink: true,
-                                            minW: 0,
-                                          }),
-                                          ui.row({ align: "center", gap: 8, shrink: false }, [
-                                            ui.text(`${formatTokens(entry.totalTokens)} tok`, {
-                                              size: 11,
-                                              color: "text-weaker",
-                                              tabular: true,
-                                              noWrap: true,
-                                            }),
-                                            ui.text(formatCost(entry.cost), {
-                                              size: 11,
-                                              weight: "medium",
-                                              color: "text-strong",
-                                              tabular: true,
-                                              noWrap: true,
-                                            }),
-                                          ]),
-                                        ],
-                                      ),
-                                    ),
-                                  ]),
-                                ]
-                              : [ui.text("Sin desglose por hilo disponible.", TEXT_FAINT)]),
-                          ]
-                        : [ui.text("Sin datos de uso registrados todavía.", TEXT_FAINT)]),
-                ]),
+                renderSettingsUsageSection(view, app, snap, usageState),
 
                 ui.divider(),
 

@@ -266,6 +266,10 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
       }
       const thread = await store.getThread(threadID);
       if (!thread) return context.error("not_found", "Thread not found", { threadID });
+      const project = await store.getProject(thread.projectID);
+      if (project?.paused === true) {
+        return context.error("invalid_input", PROJECT_PAUSED_ERROR, { reason: "project_paused" });
+      }
 
       try {
         await deps.permission.reply({
@@ -276,6 +280,10 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
         });
       } catch {
         return { replied: false };
+      }
+
+      if ((await store.getProject(thread.projectID))?.paused === true) {
+        return { replied: true };
       }
 
       const now = nowMs();
@@ -305,6 +313,10 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
       }
       const thread = await store.getThread(threadID);
       if (!thread) return context.error("not_found", "Thread not found", { threadID });
+      const project = await store.getProject(thread.projectID);
+      if (project?.paused === true) {
+        return context.error("invalid_input", PROJECT_PAUSED_ERROR, { reason: "project_paused" });
+      }
 
       let answer = parseFormAnswer(rawAnswer);
       if (!answer && typeof rawAnswer === "string") {
@@ -326,6 +338,10 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
         await deps.session.form.reply({ sessionID: thread.sessionID, formID, answer });
       } catch {
         return { replied: false };
+      }
+
+      if ((await store.getProject(thread.projectID))?.paused === true) {
+        return { replied: true };
       }
 
       const now = nowMs();

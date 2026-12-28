@@ -284,6 +284,7 @@ When the exploration reports back, summarize it to me and call \`project_propose
       if (!prInfo) continue;
       const shouldAutoFixCi =
         project.autoFixCi === true &&
+        project.paused !== true &&
         prInfo.state === "OPEN" &&
         prInfo.checkStatus === "failing" &&
         prInfo.headSha !== undefined &&
@@ -298,6 +299,13 @@ When the exploration reports back, summarize it to me and call \`project_propose
       });
     }
 
+    let allowAutoFixCi = project.paused !== true;
+    if (allowAutoFixCi && fetched.some((item) => item.shouldAutoFixCi)) {
+      const latestProject = await store.getProject(projectID);
+      if (!latestProject || latestProject.archived === true) return undefined;
+      if (latestProject.paused === true) allowAutoFixCi = false;
+    }
+
     // Phase 2: apply every real change in a single batched durable write. Threads whose
     // PR info and status did not change are skipped (return undefined), so an idle poll
     // performs zero writes.
@@ -307,7 +315,8 @@ When the exploration reports back, summarize it to me and call \`project_propose
       (current) => {
         const item = fetchedByID.get(current.id);
         if (!item) return undefined;
-        const { prInfo, shouldAutoFixCi } = item;
+        const { prInfo } = item;
+        const shouldAutoFixCi = allowAutoFixCi && item.shouldAutoFixCi;
         const transition = deriveThreadTransitionFromPr(current.status, prInfo, current.prNumber);
         const nextStatus = shouldAutoFixCi ? "working" : (transition.nextStatus ?? current.status);
         const nextSubtitle = shouldAutoFixCi
@@ -357,7 +366,8 @@ When the exploration reports back, summarize it to me and call \`project_propose
     for (const item of fetched) {
       const updated = changedByID.get(item.thread.id);
       if (!updated) continue;
-      const { prInfo, shouldAutoFixCi } = item;
+      const { prInfo } = item;
+      const shouldAutoFixCi = allowAutoFixCi && item.shouldAutoFixCi;
 
       let finalThread = updated;
       if (shouldAutoFixCi) {

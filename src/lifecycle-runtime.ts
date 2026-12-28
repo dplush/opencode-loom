@@ -59,11 +59,14 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
     }
   };
 
-  const restoreProjectAutomations = async (project: ProjectRecord): Promise<void> => {
+  const restoreProjectAutomations = async (
+    project: ProjectRecord,
+    items: readonly SuspendedAutomation[],
+  ): Promise<SuspendedAutomation[]> => {
     const api = deps.automation;
-    const suspended = project.suspendedAutomations ?? [];
-    if (!api || suspended.length === 0) return;
-    for (const item of suspended) {
+    if (!api || items.length === 0) return [];
+    const failed: SuspendedAutomation[] = [];
+    for (const item of items) {
       try {
         await api.create({
           sessionID: project.coordinatorSessionID,
@@ -78,9 +81,10 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
           state: { source: "opencode-projects", projectID: project.id },
         });
       } catch {
-        /* Ignore individual automation restore failures. */
+        failed.push(item);
       }
     }
+    return failed;
   };
 
   const rebindProjectAutomations = async (
@@ -95,7 +99,6 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
       for (const info of mine) {
         const summary = toProjectAutomationInfo(info, project.id);
         try {
-          await api.delete({ automationID: info.id });
           await api.create({
             sessionID: nextCoordinatorSessionID,
             directory: project.directory,
@@ -109,7 +112,13 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
             state: { source: "opencode-projects", projectID: project.id },
           });
         } catch {
-          /* Ignore individual automation rebind failures. */
+          /* Keep the existing automation intact if creating the rebound copy fails. */
+          continue;
+        }
+        try {
+          await api.delete({ automationID: info.id });
+        } catch {
+          /* Ignore delete failure for the old automation after creating the new one. */
         }
       }
     } catch {
@@ -155,18 +164,37 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
   const unarchiveProject = async (projectID: string): Promise<ProjectSnapshot | undefined> => {
     const project = await store.getProject(projectID);
     if (!project) return undefined;
-    if (project.archived !== true && (project.suspendedAutomations?.length ?? 0) === 0) {
-      return store.getSnapshot(projectID);
+    let toRestore: SuspendedAutomation[] = [];
+    let mutated = false;
+    const updated = await store.mutateProject(projectID, (current) => {
+      toRestore = [];
+      mutated = false;
+      const stillPaused = current.paused === true;
+      const hasPendingToRestore = !stillPaused && (current.suspendedAutomations?.length ?? 0) > 0;
+      if (current.archived !== true && !hasPendingToRestore) return undefined;
+      mutated = true;
+      if (hasPendingToRestore) {
+        toRestore = [...(current.suspendedAutomations ?? [])];
+      }
+      return {
+        ...current,
+        archived: undefined,
+        archivedAt: undefined,
+        ...(stillPaused ? {} : { suspendedAutomations: undefined }),
+        updatedAt: nowMs(),
+      };
+    });
+    if (!mutated || !updated) return store.getSnapshot(projectID);
+    if (toRestore.length > 0) {
+      const failed = await restoreProjectAutomations(updated, toRestore);
+      if (failed.length > 0) {
+        await store.mutateProject(projectID, (current) => ({
+          ...current,
+          suspendedAutomations: [...(current.suspendedAutomations ?? []), ...failed],
+          updatedAt: nowMs(),
+        }));
+      }
     }
-    await restoreProjectAutomations(project);
-    const updated = await store.mutateProject(projectID, (current) => ({
-      ...current,
-      archived: undefined,
-      archivedAt: undefined,
-      suspendedAutomations: undefined,
-      updatedAt: nowMs(),
-    }));
-    if (!updated) return undefined;
     await deps.syncCoordinatorContext(projectID);
     await deps.emitChange(projectID, "project_unarchived");
     return store.getSnapshot(projectID);
@@ -205,7 +233,21 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
     const project = await store.getProject(projectID);
     if (!project) return undefined;
     const now = nowMs();
+    const pausedProject = await store.mutateProject(projectID, (current) => ({
+      ...current,
+      paused: true,
+      updatedAt: now,
+    }));
+    if (!pausedProject) return undefined;
+    if (pausedProject.coordinatorSessionID) {
+      try {
+        await ctx.session.interrupt({ sessionID: pausedProject.coordinatorSessionID, resume: false });
+      } catch {
+        /* Coordinator session may be gone or idle; continue pausing cleanly. */
+      }
+    }
     const threads = await store.listThreads(projectID);
+    const workingIDs: string[] = [];
     for (const thread of threads) {
       if (thread.status !== "working") continue;
       if (thread.sessionID) {
@@ -215,7 +257,10 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
           /* Session may be gone; still park the thread cleanly. */
         }
       }
-      await store.mutateThread(thread.id, (current) =>
+      workingIDs.push(thread.id);
+    }
+    if (workingIDs.length > 0) {
+      await store.mutateThreads(workingIDs, (current) =>
         current.status !== "working"
           ? undefined
           : {
@@ -224,20 +269,45 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
               subtitle: "En pausa",
               waitingReason: undefined,
               rateLimitedUntil: undefined,
+              collisions: undefined,
               updatedAt: now,
             },
       );
+      const finishedSet = new Set(workingIDs);
+      const latestThreads = await store.listThreads(projectID);
+      const siblingIDs = latestThreads
+        .filter(
+          (thread) =>
+            !finishedSet.has(thread.id) &&
+            thread.collisions?.some((item) => finishedSet.has(item.otherThreadID)),
+        )
+        .map((thread) => thread.id);
+      if (siblingIDs.length > 0) {
+        const cleared = await store.mutateThreads(siblingIDs, (current) => {
+          const existing = current.collisions ?? [];
+          const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
+          return remaining.length === existing.length
+            ? undefined
+            : {
+                ...current,
+                collisions: remaining.length > 0 ? remaining : undefined,
+                updatedAt: now,
+              };
+        });
+        for (const sibling of cleared) {
+          await deps.emitChange(projectID, "collisions_cleared", sibling.id, { ...sibling });
+        }
+      }
     }
-    const suspended = await suspendProjectAutomations(project);
-    const updated = await store.mutateProject(projectID, (current) => ({
-      ...current,
-      paused: true,
-      ...(suspended.length > 0
-        ? { suspendedAutomations: [...(current.suspendedAutomations ?? []), ...suspended] }
-        : {}),
-      updatedAt: now,
-    }));
-    if (!updated) return undefined;
+    const suspended = await suspendProjectAutomations(pausedProject);
+    if (suspended.length > 0) {
+      const withSuspended = await store.mutateProject(projectID, (current) => ({
+        ...current,
+        suspendedAutomations: [...(current.suspendedAutomations ?? []), ...suspended],
+        updatedAt: now,
+      }));
+      if (!withSuspended) return undefined;
+    }
     await deps.syncCoordinatorContext(projectID);
     await deps.emitChange(projectID, "project_paused");
     return store.getSnapshot(projectID);
@@ -246,20 +316,41 @@ export function createLifecycleRuntime(deps: LifecycleRuntimeDeps) {
   const resumeProject = async (projectID: string): Promise<ProjectSnapshot | undefined> => {
     const project = await store.getProject(projectID);
     if (!project) return undefined;
-    if (project.paused !== true && (project.suspendedAutomations?.length ?? 0) === 0) {
-      return store.getSnapshot(projectID);
+    let toRestore: SuspendedAutomation[] = [];
+    let mutated = false;
+    const updated = await store.mutateProject(projectID, (current) => {
+      toRestore = [];
+      mutated = false;
+      const stillArchived = current.archived === true;
+      const hasPendingToRestore = !stillArchived && (current.suspendedAutomations?.length ?? 0) > 0;
+      if (current.paused !== true && !hasPendingToRestore) return undefined;
+      mutated = true;
+      if (hasPendingToRestore) {
+        toRestore = [...(current.suspendedAutomations ?? [])];
+      }
+      return {
+        ...current,
+        paused: false,
+        ...(stillArchived ? {} : { suspendedAutomations: undefined }),
+        updatedAt: nowMs(),
+      };
+    });
+    if (!mutated || !updated) return store.getSnapshot(projectID);
+    if (toRestore.length > 0) {
+      const failed = await restoreProjectAutomations(updated, toRestore);
+      if (failed.length > 0) {
+        await store.mutateProject(projectID, (current) => ({
+          ...current,
+          suspendedAutomations: [...(current.suspendedAutomations ?? []), ...failed],
+          updatedAt: nowMs(),
+        }));
+      }
     }
-    await restoreProjectAutomations(project);
-    const updated = await store.mutateProject(projectID, (current) => ({
-      ...current,
-      paused: false,
-      suspendedAutomations: undefined,
-      updatedAt: nowMs(),
-    }));
-    if (!updated) return undefined;
     await deps.syncCoordinatorContext(projectID);
     await deps.emitChange(projectID, "project_resumed");
-    await deps.drainProjectQueue(projectID);
+    if (updated.archived !== true) {
+      await deps.drainProjectQueue(projectID);
+    }
     return store.getSnapshot(projectID);
   };
 

@@ -902,7 +902,11 @@ test("[v0121-b][inf01-8] reconciliación limpia colisiones/rateLimitedUntil, man
         await new Promise<void>((resolve) => setTimeout(resolve, 20));
       }
       assert.equal(allReconciled, true, "all stale working threads must reconcile");
-      await settleMicrotasks(10);
+      // The notices go out after the status is saved, so wait for them too.
+      const noticed = (text: RegExp): boolean => harness.synthetics.some((s) => text.test(s.text));
+      for (let i = 0; i < 150 && !(noticed(/PR lista para revisar/) && noticed(/Listo tras reinicio/)); i += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      }
       // Missing session clears rateLimitedUntil and sibling collisions.
       const missing = await store.getThread("thr_missing");
       assert.equal(missing?.status, "waiting_on_you");

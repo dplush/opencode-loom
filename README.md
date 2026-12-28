@@ -90,6 +90,43 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 
 ---
 
+## Quota Meter
+
+Loom can show what is left of each AI subscription in the title bar: two rings per provider (the short window outside, the weekly one inside) that turn red when the current pace runs out before the reset. Clicking them opens the **Cuotas** panel.
+
+It is off by default, and Loom never reads a credential itself. To turn it on, create `~/.config/opencode/loom-quota.json` with a command that prints the quotas. The program needs an absolute path and runs without a shell, at most every 10 minutes:
+
+```json
+{ "command": ["/absolute/path/to/loom-meter", "snapshot", "--json"] }
+```
+
+Any program works if it prints this JSON to `stdout`:
+
+```json
+{
+  "schema_version": 1,
+  "providers": [
+    {
+      "provider_id": "claude",
+      "display_name": "Claude",
+      "status": "ok",
+      "official": true,
+      "stale": false,
+      "fetched_at": 1798481536,
+      "balance_amount": null,
+      "balance_currency": null,
+      "windows": [
+        { "id": "5h", "label": "Claude 5h", "window": "5h", "used_pct": 45, "resets_at": "2026-12-28T20:50:00Z" }
+      ]
+    }
+  ]
+}
+```
+
+`status` is `ok`, `warning`, `exhausted`, `unavailable` or `disabled`. `window` is a length such as `5h`, `7d`, `weekly` or `monthly`. A prepaid provider sends `balance_amount` and no windows. The pace forecast follows the idea of Minerva by kidandcat (MIT).
+
+---
+
 ## Shortcuts & Slash Commands
 
 `Mod` is `Ctrl` on Windows/Linux and `Cmd` on macOS. These are the real bindings registered in `gui/init-commands.ts`:

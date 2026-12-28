@@ -69,6 +69,7 @@ Runs natively inside OpenCode Desktop's Psychoscript host (contract `1.23`, zero
 - `gui/settings.ts` — Project Settings modal (instructions, icon/color picker, model tiers defaulting `standard` to `google-ai-plan/gemini-helium`, cross-project messaging, shared memory, token/cost usage with horizontal `ui.chart` per-thread breakdown and tier summary).
 - `gui/templates.ts` — reusable project templates (`blank`, `code-repo`, `monorepo`, `research`) with `standard: "google-ai-plan/gemini-helium"`.
 - `gui/mission-control.ts` — global Mission Control inbox view.
+- `gui/quota-model.ts` + `gui/quota-state.ts` + `gui/quota-view.ts` — quota meter: pure forecast rules, polling, and the title bar rings with the **Cuotas** panel and dialog. The server side is `src/quota.ts`, which runs the opt-in command of `loom-quota.json`, answers at once with the last reading and refreshes it behind.
 - `gui/artifact-viewer.ts` — inline artifact preview component.
 
 ## Global Mission Control & Artifacts (v0.6)

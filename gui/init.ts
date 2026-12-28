@@ -15,6 +15,8 @@ import { registerProjectSettingsDialog } from "./settings";
 import { createSettingsAppAccessors, createSettingsDialogAccessors } from "./settings-state";
 import { registerHomeProjectsSlot } from "./home-projects";
 import { registerProjectRowMenu } from "./project-row-menu";
+import { createQuotaController } from "./quota-state";
+import { registerQuotaUi } from "./quota-view";
 import { registerProjectHeaderSlot } from "./sidebar";
 import { registerNewThreadDialog } from "./thread-list";
 import type {
@@ -54,6 +56,7 @@ export default plugin.defineWindow((ctx) => {
   const streamingSignal = ctx.CreateSignal<[]>();
   const liveSignal = ctx.CreateSignal<[]>();
   const missionControlSignal = ctx.CreateSignal<[]>();
+  const quotaSignal = ctx.CreateSignal<[]>();
 
   // `changed` is reserved for local dialog/form state: sidebar/panel/streaming
   // updates never invalidate open dialogs, header or message footers.
@@ -668,7 +671,9 @@ export default plugin.defineWindow((ctx) => {
     rpc.refreshAll(session?.id);
   });
 
+  const quota = createQuotaController(Server, () => { quotaSignal.Fire(); });
   ctx.Disposing.Connect(() => {
+    quota.dispose();
     initEvents.cancelPendingRefresh();
     rpc.cancelPendingTimeline();
     patches.disposeTicker();
@@ -718,6 +723,7 @@ export default plugin.defineWindow((ctx) => {
     ...createSettingsDialogAccessors(state, () => changed.Fire()),
   });
   registerProjectRowMenu(ctx, app);
+  registerQuotaUi(ctx, { controller: quota, signal: quotaSignal, Sessions, Layout, Dialog });
   registerHomeProjectsSlot(ctx, { app, sidebarSignal, openMissionControl });
   registerProjectHeaderSlot(ctx, app);
   registerMessageFooterSlot(ctx, app);
@@ -756,4 +762,5 @@ export default plugin.defineWindow((ctx) => {
   });
   task.spawn(loadUiPrefs);
   rpc.refreshAll();
+  quota.refresh(false);
 });

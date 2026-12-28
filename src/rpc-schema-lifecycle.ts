@@ -40,6 +40,25 @@ export const lifecycleMethodSchemas = defineSchema({
       not_found: projectNotFoundErrorSchema,
     },
   },
+  getQuotaStatus: {
+    input: {
+      type: "object",
+      properties: { force: { type: "boolean" } },
+      additionalProperties: false,
+    },
+    output: {
+      type: "object",
+      properties: {
+        configured: { type: "boolean" },
+        refreshing: { type: "boolean" },
+        error: { anyOf: [{ type: "string" }, { type: "null" }] },
+        readAt: { anyOf: [{ type: "number" }, { type: "null" }] },
+        providers: { type: "array", items: anyObjectSchema },
+      },
+      required: ["configured", "refreshing", "error", "readAt", "providers"],
+      additionalProperties: false,
+    },
+  },
   restartCoordinator: {
     input: projectOnlyInputSchema,
     output: snapshotOutputSchema,

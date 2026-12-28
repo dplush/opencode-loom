@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin";
 import type { RpcCallContext } from "@opencode/plugin/promise/rpc";
 import type { CrossProjectService } from "./cross-project.ts";
 import { parseModelRef, readString } from "./server-helpers.ts";
+import type { QuotaService } from "./quota.ts";
 import type { ProjectStore } from "./store.ts";
 import type { SuggestionRuntime } from "./suggestions-runtime.ts";
 import type { CleanupThreadsParams, CleanupThreadsResult, SpawnThreadParams } from "./tools.ts";
@@ -97,6 +98,7 @@ export interface ProjectsRpcDeps {
   readonly resumeProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
   readonly deleteProject: (projectID: string) => Promise<{ readonly deleted: boolean }>;
   readonly suggestions: SuggestionRuntime;
+  readonly quota: Pick<QuotaService, "read">;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

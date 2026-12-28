@@ -26,6 +26,7 @@ import {
 } from "./prompts.ts";
 import { fetchPrInfo } from "./pr-watcher.ts";
 import { findFileCollision, isSnoozeExpired, normalizeRepoFilePath } from "./queue.ts";
+import { createQuotaService } from "./quota.ts";
 import { registerProjectsRpc } from "./rpc-handlers.ts";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
 import { CrossProjectLoopGuard, isCoordinatorSession } from "./security.ts";
@@ -753,6 +754,7 @@ export async function setupProjectsPlugin(
     crossProject,
     archiveProject, unarchiveProject, restartCoordinator, pauseProject, resumeProject, deleteProject,
     suggestions: suggestionRuntime,
+    quota: createQuotaService({ nowMs, signal: controller.signal }),
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());

@@ -169,6 +169,7 @@ async function createHarness(store: ProjectStore, options: HarnessOptions = {}) 
       throw new Error("not used");
     },
     spawnThread: async () => undefined,
+    quota: { read: async () => ({ configured: false, refreshing: false, error: null, readAt: null, providers: [] }) },
     deliverMessageToThread: async () => undefined,
     cleanupThreads: async () => undefined,
     snoozeThread: async () => undefined,

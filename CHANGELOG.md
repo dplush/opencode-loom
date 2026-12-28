@@ -2,6 +2,12 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.14.0] - 2026-12-28
+
+### Added
+- **Quota meter:** the title bar always shows what is left of each AI subscription, with two rings per provider (short window and weekly) or the prepaid balance. Red means the current pace runs out before the reset. Clicking opens a **Cuotas** panel with every limit, its reset time and the forecast.
+- The meter is opt-in through `~/.config/opencode/loom-quota.json` and accepts any command that prints the documented JSON.
+
 ## [0.13.3] - 2026-12-28
 
 ### Changed

@@ -4,6 +4,8 @@ import {
   formatShortModelName,
   parseModelTiers,
 } from "./format";
+import { readModelChoices } from "./model-field";
+import { effortLabel, effortOptions, keepEffort, splitModelRef } from "./model-options";
 import { resolveTargetPath } from "./target-path";
 import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
 import { repliedFalseErrorMessage } from "./rpc-failure";
@@ -350,7 +352,8 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     sessionId: string,
   ): void {
     task.spawn(async () => {
-      const catalog = Models.List();
+      const { catalog, efforts } = readModelChoices(Server, Models, state.modelsCatalogVersion);
+      const currentEffort = splitModelRef(currentModelRef).effort;
       const normalizedCurrent = currentModelRef.includes("#")
         ? currentModelRef.slice(0, currentModelRef.indexOf("#"))
         : currentModelRef;
@@ -373,6 +376,19 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           checked: !formatModelRef(thread.model) && !currentModelRef,
         },
       ];
+      const currentEfforts = efforts.get(normalizedCurrent) ?? [];
+      if (currentEfforts.length > 0) {
+        items.push({
+          id: "provider:effort",
+          title: "Esfuerzo",
+          detail: currentEffort ? effortLabel(currentEffort) : "Predeterminado",
+          children: effortOptions(currentEfforts, currentEffort).map((option) => ({
+            id: option.value ? `${normalizedCurrent}#${option.value}` : `effort-default:${normalizedCurrent}`,
+            title: option.label,
+            checked: option.value === currentEffort,
+          })),
+        });
+      }
       if (providerGroups.length > 0) {
         items.push({ kind: "separator" });
         const useSubmenus = catalog.length > 18 && providerGroups.length > 1;
@@ -424,7 +440,12 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
         if (trimmed) handleSetThreadModel(thread, trimmed, sessionId);
         return;
       }
-      handleSetThreadModel(thread, picked, sessionId);
+      if (picked.startsWith("effort-default:")) {
+        handleSetThreadModel(thread, normalizedCurrent, sessionId);
+        return;
+      }
+      const effort = picked.includes("#") ? "" : keepEffort(currentEffort, efforts.get(picked));
+      handleSetThreadModel(thread, effort ? `${picked}#${effort}` : picked, sessionId);
     });
   }
 

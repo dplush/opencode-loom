@@ -5,6 +5,7 @@ import {
   formatInstructionsCounter,
   isInstructionsOverLimit,
 } from "./input-limits";
+import { readModelChoices, renderModelField } from "./model-field";
 import { formatModelRef } from "./parsers-common";
 import { isSettingsDraftDirty } from "./settings-dirty";
 import { buildUsageChartData } from "./settings-usage";
@@ -50,7 +51,7 @@ export function registerProjectSettingsDialog(
   app: ProjectsApp,
   options?: ProjectSettingsOptions,
 ): void {
-  const { Dialog } = app.services;
+  const { Dialog, Models, Server } = app.services;
   const maxConcurrentEditor = options?.maxConcurrentEditor;
   const verifyCommandEditor = options?.verifyCommandEditor;
   const getAutoFixCi = options?.getAutoFixCi;
@@ -104,9 +105,11 @@ export function registerProjectSettingsDialog(
       const settingsIcon = getProjectIcon ? getProjectIcon() : "folder";
       const settingsColor = getProjectColor ? getProjectColor() : "";
 
+      const modelChoices = readModelChoices(Server, Models, app.getModelsCatalogVersion());
+
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${modelChoices.version}:${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -327,24 +330,18 @@ export function registerProjectSettingsDialog(
                 // Default models
                 ui.col({ w: "full", gap: 10 }, [
                   ui.text("Modelos por defecto", LABEL_MUTED),
-                  ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Modelo del Coordinador", LABEL_FIELD),
-                    ui.field({
-                      key: "settings-coord-model",
-                      editor: settingsCoordinatorModelEditor,
-                      placeholder: "google-ai-plan/gemini-4-neon#high",
-                      mono: true,
-                    }),
-                  ]),
-                  ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Modelo de los Hilos", LABEL_FIELD),
-                    ui.field({
-                      key: "settings-thread-model",
-                      editor: settingsThreadModelEditor,
-                      placeholder: "opencode/deepseek-v4.1-flash-free#high",
-                      mono: true,
-                    }),
-                  ]),
+                  renderModelField(view, app, modelChoices, {
+                    key: "settings-coord-model",
+                    label: "Modelo del Coordinador",
+                    editor: settingsCoordinatorModelEditor,
+                    placeholder: "google-ai-plan/gemini-4-neon#high",
+                  }),
+                  renderModelField(view, app, modelChoices, {
+                    key: "settings-thread-model",
+                    label: "Modelo de los Hilos",
+                    editor: settingsThreadModelEditor,
+                    placeholder: "opencode/deepseek-v4.1-flash-free#high",
+                  }),
                 ]),
 
                 ui.divider(),
@@ -355,33 +352,24 @@ export function registerProjectSettingsDialog(
                     ui.text("Tiers de modelo", LABEL_MUTED),
                     ui.text("fast · standard · heavy", TEXT_FAINT),
                   ]),
-                  ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Fast (rápido)", LABEL_FIELD),
-                    ui.field({
-                      key: "settings-tier-fast",
-                      editor: settingsTierFastEditor,
-                      placeholder: "Ej. google-ai-plan/gemini-4-flash",
-                      mono: true,
-                    }),
-                  ]),
-                  ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Standard (equilibrado)", LABEL_FIELD),
-                    ui.field({
-                      key: "settings-tier-standard",
-                      editor: settingsTierStandardEditor,
-                      placeholder: "Ej. google-ai-plan/gemini-helium",
-                      mono: true,
-                    }),
-                  ]),
-                  ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Heavy (potente)", LABEL_FIELD),
-                    ui.field({
-                      key: "settings-tier-heavy",
-                      editor: settingsTierHeavyEditor,
-                      placeholder: "Ej. google-ai-plan/gemini-4-neon#high",
-                      mono: true,
-                    }),
-                  ]),
+                  renderModelField(view, app, modelChoices, {
+                    key: "settings-tier-fast",
+                    label: "Fast (rápido)",
+                    editor: settingsTierFastEditor,
+                    placeholder: "Ej. google-ai-plan/gemini-4-flash",
+                  }),
+                  renderModelField(view, app, modelChoices, {
+                    key: "settings-tier-standard",
+                    label: "Standard (equilibrado)",
+                    editor: settingsTierStandardEditor,
+                    placeholder: "Ej. google-ai-plan/gemini-helium",
+                  }),
+                  renderModelField(view, app, modelChoices, {
+                    key: "settings-tier-heavy",
+                    label: "Heavy (potente)",
+                    editor: settingsTierHeavyEditor,
+                    placeholder: "Ej. google-ai-plan/gemini-4-neon#high",
+                  }),
                 ]),
 
                 ui.divider(),

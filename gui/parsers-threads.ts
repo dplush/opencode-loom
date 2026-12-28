@@ -260,6 +260,7 @@ export function parseThreadRecord(
   const collisions =
     rawCollisions !== undefined ? parseCollisions(rawCollisions) : undefined;
   const rateLimitedUntil = getNumber(raw, "rateLimitedUntil");
+  const lastError = getString(raw, "lastError");
 
   return {
     id,
@@ -290,6 +291,7 @@ export function parseThreadRecord(
     ...(touchedFiles !== undefined ? { touchedFiles } : {}),
     ...(collisions !== undefined && collisions.length > 0 ? { collisions } : {}),
     ...(rateLimitedUntil !== undefined ? { rateLimitedUntil } : {}),
+    ...(lastError !== undefined ? { lastError } : {}),
   };
 }
 
@@ -325,6 +327,15 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
     rawCollisions !== undefined ? parseCollisions(rawCollisions) : existing.collisions;
   const rateLimitedUntil =
     getNumber(raw, "rateLimitedUntil") ?? existing.rateLimitedUntil;
+  const hasLastError = Object.keys(raw).indexOf("lastError") !== -1;
+  const lastErrorRaw = getProp(raw, "lastError");
+  const lastError = hasLastError
+    ? typeof lastErrorRaw === "string"
+      ? lastErrorRaw || undefined
+      : undefined
+    : status === "working" || status === "resolved"
+      ? undefined
+      : existing.lastError;
 
   return {
     ...existing,
@@ -352,5 +363,6 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
     touchedFiles,
     collisions,
     rateLimitedUntil,
+    lastError,
   };
 }

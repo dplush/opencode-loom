@@ -6,6 +6,7 @@ import type { PendingFormInfo, PendingPermission, ProjectSnapshot, ProjectsApp, 
 
 export interface DetailZonesContext {
   unsnoozeBusy: boolean;
+  nowMs?: number;
   view: View;
   app: ProjectsApp;
   snap: ProjectSnapshot;
@@ -64,7 +65,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
     if (thread.collisions && thread.collisions.length > 0) {
       nodes.push(renderCollisionsBanner(view, app, snap, thread, callbacks));
     }
-    if (thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now()) {
+    if (thread.rateLimitedUntil && thread.rateLimitedUntil > (ctx.nowMs ?? Date.now())) {
       nodes.push(
         ui.frame(
           {

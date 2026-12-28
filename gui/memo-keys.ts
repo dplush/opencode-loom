@@ -68,6 +68,8 @@ export interface ThreadLike {
   collisions?: CollisionLike[];
   pendingPermission?: unknown;
   pendingPermissions?: unknown[];
+  pendingForm?: unknown;
+  pendingForms?: unknown[];
   lastReportedSummary?: string;
   goal?: string;
   launchedByMessageID?: string;
@@ -218,6 +220,71 @@ export function messagesSignature(messages: MessageLike[]): string {
   return `${messages.length}|${hashText(parts.join("|"))}`;
 }
 
+export interface MessagesSignatureCache {
+  get(threadId: string, messages: MessageLike[]): string;
+  clear(threadId?: string): void;
+}
+
+export function createMessagesSignatureCache(
+  computeSignature: (messages: MessageLike[]) => string = messagesSignature,
+  maxEntries = 128,
+): MessagesSignatureCache {
+  const entries = new Map<
+    string,
+    {
+      ref: MessageLike[];
+      length: number;
+      lastId: string;
+      lastTextLen: number;
+      signature: string;
+    }
+  >();
+
+  return {
+    get(threadId: string, messages: MessageLike[]): string {
+      const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
+      const lastId = last?.id ?? "";
+      const lastTextLen = last?.text.length ?? 0;
+      const hit = entries.get(threadId);
+      if (
+        hit &&
+        hit.ref === messages &&
+        hit.length === messages.length &&
+        hit.lastId === lastId &&
+        hit.lastTextLen === lastTextLen
+      ) {
+        return hit.signature;
+      }
+      const signature = computeSignature(messages);
+      if (entries.size >= maxEntries && !entries.has(threadId)) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey !== undefined) entries.delete(oldestKey);
+      }
+      entries.set(threadId, { ref: messages, length: messages.length, lastId, lastTextLen, signature });
+      return signature;
+    },
+    clear(threadId?: string): void {
+      if (threadId !== undefined) entries.delete(threadId);
+      else entries.clear();
+    },
+  };
+}
+
+const defaultMessagesSignatureCache = createMessagesSignatureCache();
+
+export function cachedMessagesSignature(threadId: string, messages: MessageLike[]): string {
+  return defaultMessagesSignatureCache.get(threadId, messages);
+}
+
+export function shouldRunLiveTicker(
+  status: string,
+  rateLimitedUntil: number | undefined,
+  nowMs: number,
+): boolean {
+  if (status === "working") return true;
+  return typeof rateLimitedUntil === "number" && rateLimitedUntil > nowMs;
+}
+
 export function todosSignature(todos: TodoLike[]): string {
   if (todos.length === 0) return "0";
   return todos.map((todo) => `${todo.id}:${todo.status}:${hashText(todo.content)}`).join("|");
@@ -282,6 +349,12 @@ function extractRawPermissionsDigest(thread: ThreadLike): string {
   }
   if (thread.pendingPermissions !== undefined) {
     parts.push(JSON.stringify(thread.pendingPermissions));
+  }
+  if (thread.pendingForm !== undefined) {
+    parts.push(JSON.stringify(thread.pendingForm));
+  }
+  if (thread.pendingForms !== undefined) {
+    parts.push(JSON.stringify(thread.pendingForms));
   }
   return parts.join(";");
 }
@@ -721,16 +794,27 @@ export interface DetailBannersKeyInput {
   permissionsCount: number;
   formsCount: number;
   actionBusy: string;
+  liveElapsedTick?: number;
+  nowMs?: number;
 }
 
 export function detailBannersKey(input: DetailBannersKeyInput): string {
+  const hasActiveRateLimit =
+    input.rateLimitedUntil > 0 &&
+    (input.nowMs === undefined || input.rateLimitedUntil > input.nowMs);
+  const rateLimitState =
+    input.rateLimitedUntil <= 0
+      ? "0"
+      : hasActiveRateLimit
+        ? `active:${input.rateLimitedUntil}:${input.liveElapsedTick ?? 0}:${input.nowMs !== undefined ? Math.floor(input.nowMs / 1000) : 0}`
+        : `expired:${input.rateLimitedUntil}`;
   return [
     input.threadId,
     input.sessionId,
     input.status,
     input.waitingReason,
     input.collisionsDigest,
-    input.rateLimitedUntil,
+    rateLimitState,
     input.snoozedUntil,
     input.snoozeNote,
     input.queuedLabel,

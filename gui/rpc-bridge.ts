@@ -1,6 +1,6 @@
 import ui from "@opencode/ui";
 import { emptyProjectUsageState, emptyTimelineState } from "./format";
-import { formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
+import { formatModelRef, getBool, getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
@@ -313,6 +313,14 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     pendingLiveTimelineThreadId = null;
   }
 
+  function findThreadStatus(threadID: string): string | undefined {
+    for (const snap of maps.snapshotsByProject.values()) {
+      const match = snap.threads.find((t) => t.id === threadID);
+      if (match) return match.status;
+    }
+    return undefined;
+  }
+
   function loadThreadTimeline(threadID: string, silent = false): void {
     if (maps.timelineInFlight.has(threadID)) return;
     // A silent reload requested while a full refresh is in flight (the common
@@ -383,12 +391,17 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
         const prevFormKey = (current.pendingForms ?? []).map((f) => f.formID).join(",");
         const nextFormKey = payloadForms.map((f) => f.formID).join(",");
+        const threadStatus = getString(threadObj, "status") ?? findThreadStatus(threadID);
+        const isWorking = threadStatus !== undefined ? threadStatus === "working" : undefined;
         const parsedMessages = parseTimelineMessages(payload);
-        const mergedStreamingText = mergeStreamingAfterReload(
-          streamingAtRequest,
-          current.streamingText ?? "",
-          parsedMessages,
-        );
+        const mergedStreamingText =
+          isWorking === false
+            ? ""
+            : mergeStreamingAfterReload(
+                streamingAtRequest,
+                current.streamingText ?? "",
+                parsedMessages,
+              );
         const nextTimeline = {
           loading: false,
           loaded: true,
@@ -402,12 +415,15 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           model,
           updatedAt: Date.now(),
           streamingText: mergedStreamingText,
-          ...(mergedStreamingText && current.streamingStartedAt !== undefined
+          ...(isWorking !== false && current.activeToolLabel !== undefined
+            ? { activeToolLabel: current.activeToolLabel }
+            : {}),
+          ...(isWorking !== false && current.streamingStartedAt !== undefined
             ? { streamingStartedAt: current.streamingStartedAt }
             : {}),
         };
         maps.timelinesByThread.set(threadID, nextTimeline);
-        changed = timelineChanged(current, nextTimeline);
+        changed = timelineChanged(current, nextTimeline, { ignoreStreaming: isWorking !== false });
         if (prevPermKey !== nextPermKey || prevFormKey !== nextFormKey) signals.panel();
       } catch (err) {
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
@@ -475,6 +491,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     state.loading = true;
     if (retryAttempt === 0) state.lastError = null;
     let scheduledTransientRetry = false;
+    let scheduledRetryTask: TaskHandle | null = null;
 
     const handleFailure = (label: string, res: RpcErrorLike): boolean => {
       if (isRpcPermissionRevoked(res)) {
@@ -484,7 +501,10 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
       }
       if (isTransientReloadFailure(res) && retryAttempt < 2) {
         scheduledTransientRetry = true;
-        task.delay(0.45, () => refreshAll(explicitSessionId, retryAttempt + 1));
+        scheduledRetryTask = task.delay(0.45, () => {
+          scheduledRetryTask = null;
+          refreshAll(explicitSessionId, retryAttempt + 1);
+        });
         return true;
       }
       state.lastError = `RPC ${label} falló (${res.status}): ${res.error ?? res.text}`;
@@ -541,7 +561,13 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         signals.sidebar();
         signals.panel();
         const nextRun = refreshGate.finish(token);
-        if (nextRun) runRefresh(nextRun);
+        if (nextRun) {
+          if (scheduledRetryTask) {
+            scheduledRetryTask.cancel();
+            scheduledRetryTask = null;
+          }
+          runRefresh(nextRun);
+        }
         if (scheduledTransientRetry) return;
         const deferred = Array.from(deferredSilentTimeline);
         deferredSilentTimeline.clear();

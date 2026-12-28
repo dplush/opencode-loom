@@ -61,16 +61,108 @@ function sameStrings(a: string[], b: string[]): boolean {
   return true;
 }
 
-export function timelineChanged(prev: TimelineStateLike | undefined, next: TimelineStateLike): boolean {
+export type SessionStepEventKind = "end" | "start" | "other";
+
+export function classifyStepEvent(eventType: string): SessionStepEventKind {
+  const lower = eventType.toLowerCase();
+  if (
+    lower.endsWith(".ended") ||
+    lower.endsWith(".failed") ||
+    lower.endsWith(".finish") ||
+    lower.endsWith(".finished") ||
+    lower.endsWith(".done") ||
+    lower.endsWith(".completed") ||
+    lower.endsWith(".end") ||
+    lower.endsWith(".stop")
+  ) {
+    return "end";
+  }
+  if (lower.endsWith(".started") || lower.endsWith(".start")) {
+    return "start";
+  }
+  return "other";
+}
+
+export type SessionLifecycleEventKind = "turn_start" | "turn_end" | "other";
+
+export function classifySessionLifecycleEvent(eventType: string): SessionLifecycleEventKind {
+  const lower = eventType.toLowerCase();
+  if (lower === "session.execution.started") return "turn_start";
+  if (
+    lower === "session.idle" ||
+    lower === "session.execution.succeeded" ||
+    lower === "session.execution.failed" ||
+    lower === "session.execution.interrupted"
+  ) {
+    return "turn_end";
+  }
+  return "other";
+}
+
+export function applyStepEventToTimeline<T extends TimelineStateLike>(
+  existing: T,
+  input: {
+    readonly eventType: string;
+    readonly toolName?: string;
+    readonly tool?: string;
+    readonly eventTimestamp?: number;
+    readonly nowMs: number;
+  },
+): T {
+  const kind = classifyStepEvent(input.eventType);
+  if (kind === "end") {
+    return { ...existing, activeToolLabel: undefined };
+  }
+  const startedAt =
+    existing.streamingStartedAt ?? input.eventTimestamp ?? input.nowMs;
+  return {
+    ...existing,
+    activeStep: input.toolName
+      ? { label: input.toolName, tool: input.tool, startedAt }
+      : existing.activeStep,
+    activeToolLabel: input.toolName ?? existing.activeToolLabel,
+    streamingStartedAt: startedAt,
+  };
+}
+
+export function applySessionLifecycleToTimeline<T extends TimelineStateLike>(
+  existing: T,
+  eventType: string,
+): { readonly next: T; readonly cleared: boolean } {
+  const kind = classifySessionLifecycleEvent(eventType);
+  if (kind === "turn_start" || kind === "turn_end") {
+    return {
+      next: {
+        ...existing,
+        activeToolLabel: undefined,
+        streamingStartedAt: undefined,
+      },
+      cleared: true,
+    };
+  }
+  return { next: existing, cleared: false };
+}
+
+export interface TimelineDiffOptions {
+  readonly ignoreStreaming?: boolean;
+}
+
+export function timelineChanged(
+  prev: TimelineStateLike | undefined,
+  next: TimelineStateLike,
+  options?: TimelineDiffOptions,
+): boolean {
   if (!prev) return true;
   if (prev.loading !== next.loading) return true;
   if (prev.loaded !== next.loaded) return true;
   if ((prev.error ?? null) !== (next.error ?? null)) return true;
   if (prev.sessionMissing !== next.sessionMissing) return true;
   if ((prev.model ?? "") !== (next.model ?? "")) return true;
-  if ((prev.streamingText ?? "") !== (next.streamingText ?? "")) return true;
-  if ((prev.activeToolLabel ?? "") !== (next.activeToolLabel ?? "")) return true;
-  if ((prev.streamingStartedAt ?? 0) !== (next.streamingStartedAt ?? 0)) return true;
+  if (!options?.ignoreStreaming) {
+    if ((prev.streamingText ?? "") !== (next.streamingText ?? "")) return true;
+    if ((prev.activeToolLabel ?? "") !== (next.activeToolLabel ?? "")) return true;
+    if ((prev.streamingStartedAt ?? 0) !== (next.streamingStartedAt ?? 0)) return true;
+  }
 
   const prevStep = prev.activeStep;
   const nextStep = next.activeStep ?? null;

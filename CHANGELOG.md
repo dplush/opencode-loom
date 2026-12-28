@@ -5,6 +5,7 @@ All notable changes to `opencode-loom` are documented in this file.
 ## [0.13.1] - 2026-12-28
 
 ### Fixed
+- **Sidebar:** thread sessions no longer show up in the host's Recent list. They are archived from the moment they are created and open from their project. Existing threads, and sessions left behind by deleted threads or projects, are hidden at start. A session you unarchive by hand stays visible.
 - **Coordinator wake-up:** when the last active thread finishes, the Coordinator wakes once with every pending notice, instead of waiting for the user to write. If it is already running, it reads them on its next step; a failed delivery keeps them.
 - **Notices:** resolved threads no longer send late updates, a pull request ready for review is not downgraded to a finished turn, a steady stream of events cannot delay a batch forever, and pending batches are sent when the plugin reloads.
 - **End of turn:** `project_report_status` with `idle`, `ready_for_review` or `resolved` applies when the turn really ends, after `verifyCommand`. Threads wait for their own background tasks, and resolving a working thread interrupts it.

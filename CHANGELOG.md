@@ -2,6 +2,13 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.15.0] - 2026-12-28
+
+### Added
+- **Local usage ledger:** the plugin records completed assistant usage from each finished turn and from compaction starts, for Loom Coordinators and threads. It stores compact aggregated buckets by local day, project, Coordinator/thread, provider and model (tokens, catalog cost and message count) in its own atomic `opencode-projects-usage.json`; marks per session (`time.created`, then `message.id`) avoid recounting old context messages, restarts or repeated events. `startedAt` sets the real start day so no history is invented. Retention is 90 local days; read errors retry and keep pending data, corrupt files are set aside, and failed flushes keep pending data and retry. Capture runs in the background without delaying turns and dispose waits for it with a time bound.
+- **Spending section in Cuotas:** **Gasto** sits under the subscriptions with **Hoy / 7 días / 30 días** and lists by model and thread. Totals and rows separate **saldo** (`chargedUsd`) from **equivalente** (`equivalentUsd`), for example `1,20 $ de saldo · 14,50 $ equivalente en suscripciones`; catalog prices are always noted. Free limits are shown per OpenCode model (`sin avisos de límite` or `<modelo> agotado hasta HH:mm`). The panel requests data when opened or restored and refreshes while open every 30 s through the existing quota poll; closing asks for nothing.
+- **`getUsageBreakdown` RPC:** read-only (disk + pending, no writes), strict JSON totals for today, 7 days and 30 days by model, project and thread, with the exhausted OpenCode model list.
+
 ## [0.14.2] - 2026-12-28
 
 ### Fixed

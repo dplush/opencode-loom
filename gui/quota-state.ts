@@ -1,11 +1,30 @@
 import { getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
-import { goProvider, type GoMeter, type QuotaProviderView, type QuotaWindowView } from "./quota-model";
+import {
+  goProvider,
+  parseUsageBreakdown,
+  type GoMeter,
+  type QuotaProviderView,
+  type QuotaWindowView,
+  type UsageBreakdownView,
+  type UsageRange,
+} from "./quota-model";
 
 /** Also moves the countdowns, so it stays short: the server decides when to run the meter. */
 const POLL_SECONDS = 120;
 const REFRESHING_POLL_SECONDS = 4;
 const UNCONFIGURED_POLL_SECONDS = 600;
 const GO_MAX_AGE_MS = 5 * 60 * 1000;
+/** The spend view refreshes only while open, and never more often than this. */
+const USAGE_MIN_AGE_MS = 30_000;
+const PANEL_POLL_SECONDS = 30;
+
+export interface UsageState {
+  loading: boolean;
+  loaded: boolean;
+  error: string | null;
+  readAt: number | null;
+  data: UsageBreakdownView | null;
+}
 
 export interface QuotaState {
   configured: boolean;
@@ -13,12 +32,24 @@ export interface QuotaState {
   error: string | null;
   readAt: number | null;
   providers: QuotaProviderView[];
+  usage: UsageState;
+  usageRange: UsageRange;
 }
 
 export interface QuotaController {
   state(): QuotaState;
   refresh(force: boolean): void;
+  requestUsage(force?: boolean): void;
+  /** For renders, which must not change state: defers the open mark and the first request. */
+  usageDrawn(surface: "panel" | "dialog"): void;
+  setUsageRange(range: UsageRange): void;
+  setUsagePanelOpen(open: boolean): void;
+  setUsageDialogOpen(open: boolean): void;
   dispose(): void;
+}
+
+function emptyUsageState(): UsageState {
+  return { loading: false, loaded: false, error: null, readAt: null, data: null };
 }
 
 function parseWindow(raw: unknown): QuotaWindowView | null {
@@ -83,17 +114,43 @@ function parseStatus(json: unknown): QuotaState {
     error: getString(payload, "error") ?? null,
     readAt: getNumber(payload, "readAt") ?? null,
     providers,
+    usage: emptyUsageState(),
+    usageRange: "today",
   };
 }
 
-export function createQuotaController(Server: ServerService, fire: () => void): QuotaController {
-  let state: QuotaState = { configured: false, refreshing: false, error: null, readAt: null, providers: [] };
+export function createQuotaController(
+  Server: ServerService,
+  fire: () => void,
+  panelVisible?: () => boolean,
+): QuotaController {
+  let state: QuotaState = {
+    configured: false,
+    refreshing: false,
+    error: null,
+    readAt: null,
+    providers: [],
+    usage: emptyUsageState(),
+    usageRange: "today",
+  };
   let go: QuotaProviderView | null = null;
   let goAskedAt = 0;
   let timer: TaskHandle | null = null;
   let loading = false;
   let forcePending = false;
+  let usageLoading = false;
+  let usageAskedAt = 0;
+  let panelOpen = false;
+  let dialogOpen = false;
+  let drawnPending = false;
+  let lastQuotaWait = POLL_SECONDS;
   let disposed = false;
+
+  function usageUiOpen(): boolean {
+    if (dialogOpen) return true;
+    if (!panelOpen) return false;
+    return panelVisible ? panelVisible() : true;
+  }
 
   function schedule(seconds: number): void {
     if (disposed) return;
@@ -102,6 +159,12 @@ export function createQuotaController(Server: ServerService, fire: () => void): 
       timer = null;
       refresh(false);
     });
+  }
+
+  function scheduleCurrent(): void {
+    if (disposed) return;
+    const delay = usageUiOpen() ? Math.min(lastQuotaWait, PANEL_POLL_SECONDS) : lastQuotaWait;
+    schedule(delay);
   }
 
   /** No allowance means signed out of OpenCode or no Go plan: nothing to show, not an error. */
@@ -130,7 +193,8 @@ export function createQuotaController(Server: ServerService, fire: () => void): 
       try {
         const res = await Server.RpcAsync<unknown>("projects", "getQuotaStatus", { force });
         if (res.ok) {
-          state = parseStatus(res.json);
+          const parsed = parseStatus(res.json);
+          state = { ...parsed, usage: state.usage, usageRange: state.usageRange };
           if (!state.configured && !go) wait = UNCONFIGURED_POLL_SECONDS;
           else if (state.refreshing) wait = REFRESHING_POLL_SECONDS;
         } else {
@@ -147,19 +211,112 @@ export function createQuotaController(Server: ServerService, fire: () => void): 
         if (go) go = { ...go, stale: true };
       }
       if (disposed) return;
+      lastQuotaWait = wait;
       fire();
+      if (usageUiOpen()) requestUsage(false);
       if (forcePending) {
         forcePending = false;
         refresh(true);
       } else {
-        schedule(wait);
+        scheduleCurrent();
       }
+    });
+  }
+
+  /** Called only while the Cuotas panel or dialog is open, never as a background poll. */
+  function requestUsage(force = false): void {
+    if (disposed || usageLoading) return;
+    const now = Date.now();
+    if (!force && now - usageAskedAt < USAGE_MIN_AGE_MS) return;
+    usageLoading = true;
+    usageAskedAt = now;
+    state = { ...state, usage: { ...state.usage, loading: true, error: null } };
+    fire();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "getUsageBreakdown", {});
+        if (disposed) return;
+        if (res.ok) {
+          const parsed = parseUsageBreakdown(res.json);
+          if (parsed) {
+            state = {
+              ...state,
+              usage: { loading: false, loaded: true, error: null, readAt: Date.now(), data: parsed },
+            };
+          } else {
+            state = {
+              ...state,
+              usage: { ...state.usage, loading: false, error: "La respuesta de gasto no es válida" },
+            };
+          }
+        } else {
+          state = {
+            ...state,
+            usage: { ...state.usage, loading: false, error: "No se pudieron cargar los datos de gasto" },
+          };
+        }
+      } catch {
+        if (!disposed) {
+          state = {
+            ...state,
+            usage: { ...state.usage, loading: false, error: "No se pudieron cargar los datos de gasto" },
+          };
+        }
+      } finally {
+        usageLoading = false;
+        if (!disposed) fire();
+      }
+    });
+  }
+
+  /** Never leaves the "loading" text without a request in flight when the panel is visible. */
+  function ensureUsage(): void {
+    if (disposed || usageLoading || !usageUiOpen()) return;
+    if (state.usage.data === null && state.usage.error === null) {
+      requestUsage(true);
+      return;
+    }
+    requestUsage(false);
+  }
+
+  function setUsageRange(range: UsageRange): void {
+    if (disposed || state.usageRange === range) return;
+    state = { ...state, usageRange: range };
+    fire();
+  }
+
+  function setUsagePanelOpen(open: boolean): void {
+    if (disposed) return;
+    panelOpen = open;
+    if (open) ensureUsage();
+    if (!loading) scheduleCurrent();
+  }
+
+  function setUsageDialogOpen(open: boolean): void {
+    if (disposed) return;
+    dialogOpen = open;
+    if (open) ensureUsage();
+    if (!loading) scheduleCurrent();
+  }
+
+  function usageDrawn(surface: "panel" | "dialog"): void {
+    if (disposed || drawnPending || (surface === "panel" ? panelOpen : dialogOpen)) return;
+    drawnPending = true;
+    task.delay(0, () => {
+      drawnPending = false;
+      if (surface === "panel") setUsagePanelOpen(true);
+      else setUsageDialogOpen(true);
     });
   }
 
   return {
     state: () => (go ? { ...state, configured: true, providers: [...state.providers, go] } : state),
     refresh,
+    requestUsage,
+    usageDrawn,
+    setUsageRange,
+    setUsagePanelOpen,
+    setUsageDialogOpen,
     dispose: () => {
       disposed = true;
       if (timer) timer.cancel();

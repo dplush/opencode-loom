@@ -1,19 +1,26 @@
 import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
-import { renderEmptyState } from "./format";
+import { formatTokens, renderEmptyState } from "./format";
 import {
+  USAGE_RANGES,
   balanceLevel,
   describeForecast,
   forecastWindow,
   formatBalance,
   formatLeft,
   formatSpan,
+  formatUsageCost,
+  freeLimitLines,
   ringWindows,
+  usageRangeOf,
+  usageSinceNote,
+  usageWindowFor,
   windowTitle,
   worstLevel,
   type QuotaForecast,
   type QuotaLevel,
   type QuotaProviderView,
+  type UsageRowView,
 } from "./quota-model";
 import type { QuotaController, QuotaState } from "./quota-state";
 
@@ -172,41 +179,166 @@ function renderProviderCard(provider: QuotaProviderView, now: number): UiNode {
 }
 
 function quotaKey(state: QuotaState, version: number): string {
-  return `${version}:${state.refreshing ? 1 : 0}:${state.readAt ?? 0}`;
+  return `${version}:${state.refreshing ? 1 : 0}:${state.readAt ?? 0}:${state.usageRange}:${state.usage.loading ? 1 : 0}:${state.usage.readAt ?? 0}`;
+}
+
+function renderUsageList(title: string, rows: readonly UsageRowView[], emptyText: string): UiNode[] {
+  return [
+    ui.text(title, { size: 11, weight: "semibold", color: "text-muted" }),
+    ...(rows.length === 0
+      ? [ui.text(emptyText, { ...TEXT_FAINT, wrap: true })]
+      : rows.map((row) =>
+          ui.col({ key: `usage-${title}-${row.id}`, w: "full", gap: 1 }, [
+            ui.row({ w: "full", align: "center", gap: 8 }, [
+              ui.text(row.label, { size: 12, color: "text-base", noWrap: true, truncate: true, grow: 1, shrink: true, minW: 0 }),
+              ui.text(`${formatTokens(row.totalTokens)} tok`, {
+                size: 11,
+                color: "text-muted",
+                tabular: true,
+                noWrap: true,
+                shrink: false,
+              }),
+            ]),
+            ui.text(formatUsageCost(row.chargedUsd, row.equivalentUsd), { ...TEXT_FAINT, tabular: true, wrap: true }),
+          ]),
+        )),
+  ];
+}
+
+function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, now: number): UiNode {
+  const usage = state.usage;
+  const data = usage.data;
+  const status = usage.loading
+    ? "Actualizando gasto..."
+    : data !== null && usage.readAt !== null
+      ? `Gasto actualizado hace ${formatSpan(now - usage.readAt)}`
+      : null;
+  const children: UiNode[] = [
+    ui.divider(),
+    ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+      ui.text("Gasto", { size: 13, weight: "medium", color: "text-strong" }),
+      ...(status !== null ? [ui.text(status, { ...TEXT_FAINT, noWrap: true, shrink: false })] : []),
+    ]),
+  ];
+
+  if (data === null) {
+    if (usage.loading) {
+      children.push(ui.text("Cargando gasto...", TEXT_HINT));
+    } else if (usage.error !== null) {
+      children.push(ui.text(usage.error, { size: 11, color: "status-danger", wrap: true }));
+      children.push(
+        ui.button({
+          text: "Reintentar",
+          icon: "refresh",
+          size: "small",
+          variant: "outline",
+          onPress: view.Handler(() => deps.controller.requestUsage(true)),
+        }),
+      );
+    } else {
+      children.push(ui.text("Sin datos de gasto todavía.", TEXT_HINT));
+    }
+    return ui.col({ w: "full", gap: 10 }, children);
+  }
+
+  if (usage.error !== null) {
+    children.push(ui.text(usage.error, { size: 11, color: "status-danger", wrap: true }));
+  }
+  children.push(
+    ui.segmented({
+      key: "quota-usage-range",
+      value: state.usageRange,
+      showLabels: true,
+      items: USAGE_RANGES.map((range) => ({ id: range.id, label: range.label })),
+      onChange: view.Handler((event) => deps.controller.setUsageRange(usageRangeOf(event.value))),
+    }),
+  );
+
+  const window = usageWindowFor(data, state.usageRange);
+  const activeFreeLimits = data.freeLimits.filter((limit) => limit.until > now);
+  for (const line of freeLimitLines(data.freeLimits, now)) {
+    children.push(
+      ui.text(line, {
+        size: 11,
+        weight: "medium",
+        color: activeFreeLimits.length > 0 ? "status-danger" : "text-muted",
+        wrap: true,
+      }),
+    );
+  }
+  children.push(
+    ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+      ui.text("Total del periodo", { size: 12, weight: "medium", color: "text-base" }),
+      ui.text(`${formatTokens(window.totals.totalTokens)} tok`, {
+        size: 12,
+        weight: "medium",
+        color: "text-strong",
+        tabular: true,
+        noWrap: true,
+      }),
+    ]),
+    ui.text(formatUsageCost(window.totals.chargedUsd, window.totals.equivalentUsd), {
+      size: 12,
+      color: "text-muted",
+      tabular: true,
+      wrap: true,
+    }),
+  );
+  children.push(...renderUsageList("Por modelo", window.models, "Sin consumo por modelo en este periodo."));
+  children.push(...renderUsageList("Por hilo", window.threads, "Sin consumo por hilo en este periodo."));
+  children.push(ui.text(usageSinceNote(data), { ...TEXT_HINT, wrap: true }));
+  children.push(
+    ui.text(
+      "Importes a precio de catálogo: con suscripción (Claude Agent, Antigravity, OpenCode Go, Google AI Plan) son un equivalente, no un cargo.",
+      { ...TEXT_FAINT, wrap: true },
+    ),
+  );
+  return ui.col({ w: "full", gap: 10 }, children);
 }
 
 function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
   const state = deps.controller.state();
   const now = Date.now();
+  const subscriptionNodes: UiNode[] = [];
   if (!state.configured) {
-    return renderEmptyState({
-      icon: "window-analytics",
-      title: "Medidor sin configurar",
-      body: "Crea ~/.config/opencode/loom-quota.json con el comando que lee tus cuotas. El README explica el formato.",
-      actionLabel: "Comprobar de nuevo",
-      actionIcon: "refresh",
-      onAction: view.Handler(() => deps.controller.refresh(true)),
-    });
-  }
-  const status = state.refreshing
-    ? "Actualizando..."
-    : (state.error ?? (state.readAt === null ? "Sin datos" : `Leído hace ${formatSpan(now - state.readAt)}`));
-  return ui.col({ w: "full", gap: 10 }, [
-    ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-      ui.text(status, LABEL_MUTED),
-      ui.iconButton({
-        icon: "refresh",
-        size: "small",
-        variant: "ghost",
-        label: "Actualizar cuotas",
-        help: "Actualizar cuotas",
-        disabled: state.refreshing,
-        onPress: view.Handler(() => deps.controller.refresh(true)),
+    subscriptionNodes.push(
+      renderEmptyState({
+        icon: "window-analytics",
+        title: "Medidor sin configurar",
+        body: "Crea ~/.config/opencode/loom-quota.json con el comando que lee tus cuotas. El README explica el formato.",
+        actionLabel: "Comprobar de nuevo",
+        actionIcon: "refresh",
+        onAction: view.Handler(() => {
+          deps.controller.refresh(true);
+          deps.controller.requestUsage(true);
+        }),
       }),
-    ]),
-    ...state.providers.map((provider) => renderProviderCard(provider, now)),
-    ui.text("Rojo: a este ritmo se agota antes de reiniciarse.", { ...TEXT_HINT, wrap: true }),
-  ]);
+    );
+  } else {
+    const status = state.refreshing
+      ? "Actualizando..."
+      : (state.error ?? (state.readAt === null ? "Sin datos" : `Leído hace ${formatSpan(now - state.readAt)}`));
+    subscriptionNodes.push(
+      ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+        ui.text(status, LABEL_MUTED),
+        ui.iconButton({
+          icon: "refresh",
+          size: "small",
+          variant: "ghost",
+          label: "Actualizar cuotas y gasto",
+          help: "Actualizar cuotas y gasto",
+          disabled: state.refreshing,
+          onPress: view.Handler(() => {
+            deps.controller.refresh(true);
+            deps.controller.requestUsage(true);
+          }),
+        }),
+      ]),
+      ...state.providers.map((provider) => renderProviderCard(provider, now)),
+      ui.text("Rojo: a este ritmo se agota antes de reiniciarse.", { ...TEXT_HINT, wrap: true }),
+    );
+  }
+  return ui.col({ w: "full", gap: 10 }, [...subscriptionNodes, renderSpendSection(view, deps, state, now)]);
 }
 
 export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
@@ -214,8 +346,15 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
 
   // Panels belong to a session, so Home shows the same content in a dialog.
   const openQuota = (): void => {
-    if (Sessions.Routed()) Layout.TogglePanel("quota");
-    else Dialog.Open("quota");
+    if (Sessions.Routed()) {
+      const panelState = Layout.PanelState("quota");
+      const open = panelState === "visible" || panelState === "selected";
+      Layout.TogglePanel("quota");
+      controller.setUsagePanelOpen(!open);
+      return;
+    }
+    controller.setUsageDialogOpen(true);
+    Dialog.Open("quota");
   };
 
   ctx.AddSlot({
@@ -256,7 +395,15 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
     icon: "window-analytics",
     width: 380,
     enabled: true,
+    onFocus: () => {
+      // Spend data is requested only while the Cuotas panel is open.
+      controller.setUsagePanelOpen(true);
+    },
+    onClose: () => {
+      controller.setUsagePanelOpen(false);
+    },
     render: (view) => {
+      controller.usageDrawn("panel");
       const version = signal.Version();
       return view.Memo("quota-panel", quotaKey(controller.state(), version), () =>
         ui.col({ w: "full", h: "full", scrollY: true, px: 12, py: 12 }, [renderQuotaBody(view, deps)]),
@@ -267,7 +414,11 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
   ctx.AddDialog({
     id: "quota",
     title: "Cuotas",
+    onDismiss: () => {
+      controller.setUsageDialogOpen(false);
+    },
     render: (view) => {
+      controller.usageDrawn("dialog");
       const version = signal.Version();
       return view.Memo("quota-dialog", quotaKey(controller.state(), version), () =>
         ui.col({ w: "full" }, [

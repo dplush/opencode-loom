@@ -100,6 +100,20 @@ interface HarnessOptions {
   readonly now?: () => number;
 }
 
+function emptyUsageTotals() {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+    chargedUsd: 0,
+    equivalentUsd: 0,
+    messages: 0,
+  };
+}
+
 async function createHarness(store: ProjectStore, options: HarnessOptions = {}) {
   const sessions =
     options.sessions ?? new Map<string, SessionInfo>([["ses_coord_1", makeSessionInfo("ses_coord_1", "C:\\Repos\\Alpha")]]);
@@ -170,6 +184,18 @@ async function createHarness(store: ProjectStore, options: HarnessOptions = {}) 
     },
     spawnThread: async () => undefined,
     quota: { read: async () => ({ configured: false, refreshing: false, error: null, readAt: null, providers: [] }) },
+    usage: {
+      breakdown: async () => ({
+        today: "2026-12-28",
+        sinceDay: "2026-12-28",
+        freeLimits: [],
+        windows: {
+          today: { totals: emptyUsageTotals(), models: [], projects: [], threads: [] },
+          days7: { totals: emptyUsageTotals(), models: [], projects: [], threads: [] },
+          days30: { totals: emptyUsageTotals(), models: [], projects: [], threads: [] },
+        },
+      }),
+    },
     deliverMessageToThread: async () => undefined,
     cleanupThreads: async () => undefined,
     snoozeThread: async () => undefined,

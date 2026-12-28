@@ -24,6 +24,54 @@ export interface QuotaProviderView {
   windows: QuotaWindowView[];
 }
 
+export type UsageRange = "today" | "days7" | "days30";
+
+export interface UsageTotalsView {
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  chargedUsd: number;
+  equivalentUsd: number;
+  messages: number;
+}
+
+export interface UsageRowView extends UsageTotalsView {
+  id: string;
+  label: string;
+}
+
+export interface UsageWindowView {
+  totals: UsageTotalsView;
+  models: UsageRowView[];
+  projects: UsageRowView[];
+  threads: UsageRowView[];
+}
+
+export interface UsageFreeLimitView {
+  modelID: string;
+  until: number;
+}
+
+export interface UsageBreakdownView {
+  today: string;
+  sinceDay: string;
+  freeLimits: UsageFreeLimitView[];
+  windows: {
+    today: UsageWindowView;
+    days7: UsageWindowView;
+    days30: UsageWindowView;
+  };
+}
+
+export const USAGE_RANGES: readonly { readonly id: UsageRange; readonly label: string }[] = [
+  { id: "today", label: "Hoy" },
+  { id: "days7", label: "7 días" },
+  { id: "days30", label: "30 días" },
+];
+
 export type QuotaLevel = "ok" | "warn" | "danger";
 
 export interface QuotaForecast {
@@ -173,4 +221,168 @@ export function describeForecast(forecast: QuotaForecast, now: number): string {
   return runsOutAt <= now + MINUTE_MS
     ? `${reset}. Está a punto de agotarse`
     : `${reset}. A este ritmo se agota ${formatClock(runsOutAt, now)}`;
+}
+
+export function usageRangeOf(value: string | undefined): UsageRange {
+  return value === "days7" || value === "days30" ? value : "today";
+}
+
+function propOf(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === key) return entry;
+  }
+  return undefined;
+}
+
+function stringOf(value: unknown, key: string): string | undefined {
+  const found = propOf(value, key);
+  return typeof found === "string" ? found : undefined;
+}
+
+function numberOf(value: unknown, key: string): number | undefined {
+  const found = propOf(value, key);
+  return typeof found === "number" && Number.isFinite(found) ? found : undefined;
+}
+
+function arrayOf(value: unknown, key: string): unknown[] | undefined {
+  const found = propOf(value, key);
+  return Array.isArray(found) ? found : undefined;
+}
+
+function unwrapOutput(json: unknown): unknown {
+  const output = propOf(json, "output");
+  return output !== undefined ? output : json;
+}
+
+function parseUsageTotals(raw: unknown): UsageTotalsView {
+  const metric = (key: string): number => {
+    const value = numberOf(raw, key);
+    return value !== undefined && value >= 0 ? value : 0;
+  };
+  return {
+    inputTokens: metric("inputTokens"),
+    outputTokens: metric("outputTokens"),
+    reasoningTokens: metric("reasoningTokens"),
+    cacheReadTokens: metric("cacheReadTokens"),
+    cacheWriteTokens: metric("cacheWriteTokens"),
+    totalTokens: metric("totalTokens"),
+    chargedUsd: metric("chargedUsd"),
+    equivalentUsd: metric("equivalentUsd"),
+    messages: Math.floor(metric("messages")),
+  };
+}
+
+function parseUsageRow(raw: unknown): UsageRowView | null {
+  const id = stringOf(raw, "id");
+  if (!id) return null;
+  return {
+    id,
+    label: stringOf(raw, "label") ?? id,
+    ...parseUsageTotals(raw),
+  };
+}
+
+function parseUsageFreeLimit(raw: unknown): UsageFreeLimitView | null {
+  const modelID = stringOf(raw, "modelID");
+  const until = numberOf(raw, "until");
+  if (!modelID || until === undefined || until <= 0) return null;
+  return { modelID, until };
+}
+
+function parseUsageFreeLimits(raw: unknown): UsageFreeLimitView[] {
+  const limits: UsageFreeLimitView[] = [];
+  for (const item of arrayOf(raw, "freeLimits") ?? []) {
+    const limit = parseUsageFreeLimit(item);
+    if (limit) limits.push(limit);
+  }
+  return limits;
+}
+
+function parseUsageRows(raw: unknown, field: string): UsageRowView[] {
+  const rows: UsageRowView[] = [];
+  for (const item of arrayOf(raw, field) ?? []) {
+    const row = parseUsageRow(item);
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+function parseUsageWindow(raw: unknown): UsageWindowView | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const totals = propOf(raw, "totals");
+  if (typeof totals !== "object" || totals === null) return null;
+  return {
+    totals: parseUsageTotals(totals),
+    models: parseUsageRows(raw, "models"),
+    projects: parseUsageRows(raw, "projects"),
+    threads: parseUsageRows(raw, "threads"),
+  };
+}
+
+export function parseUsageBreakdown(json: unknown): UsageBreakdownView | null {
+  const payload = unwrapOutput(json);
+  if (typeof payload !== "object" || payload === null) return null;
+  const today = stringOf(payload, "today");
+  if (!today) return null;
+  const windows = propOf(payload, "windows");
+  if (typeof windows !== "object" || windows === null) return null;
+  const todayWindow = parseUsageWindow(propOf(windows, "today"));
+  const days7Window = parseUsageWindow(propOf(windows, "days7"));
+  const days30Window = parseUsageWindow(propOf(windows, "days30"));
+  if (!todayWindow || !days7Window || !days30Window) return null;
+  const sinceRaw = propOf(payload, "sinceDay");
+  const sinceDay = typeof sinceRaw === "string" ? sinceRaw.trim() : "";
+  return {
+    today,
+    sinceDay,
+    freeLimits: parseUsageFreeLimits(payload),
+    windows: { today: todayWindow, days7: days7Window, days30: days30Window },
+  };
+}
+
+export function usageWindowFor(data: UsageBreakdownView, range: UsageRange): UsageWindowView {
+  if (range === "days7") return data.windows.days7;
+  if (range === "days30") return data.windows.days30;
+  return data.windows.today;
+}
+
+function formatUsdAmount(costUsd: number): string {
+  const safe = Math.max(0, Number.isFinite(costUsd) ? costUsd : 0);
+  if (safe === 0) return "0 $";
+  if (safe < 0.01) return `${safe.toFixed(4).replace(".", ",")} $`;
+  return `${safe.toFixed(2).replace(".", ",")} $`;
+}
+
+/** Catalog price split between balance charged and subscription equivalent. */
+export function formatUsageCost(chargedUsd: number, equivalentUsd: number): string {
+  const charged = Number.isFinite(chargedUsd) && chargedUsd > 0 ? chargedUsd : 0;
+  const equivalent = Number.isFinite(equivalentUsd) && equivalentUsd > 0 ? equivalentUsd : 0;
+  const parts: string[] = [];
+  if (charged > 0) parts.push(`${formatUsdAmount(charged)} de saldo`);
+  if (equivalent > 0) parts.push(`${formatUsdAmount(equivalent)} equivalente en suscripciones`);
+  if (parts.length === 0) return formatUsdAmount(0);
+  return parts.join(" · ");
+}
+
+export function freeLimitLines(freeLimits: readonly UsageFreeLimitView[], now: number): string[] {
+  const active = freeLimits.filter((limit) => Number.isFinite(limit.until) && limit.until > now);
+  if (active.length === 0) return ["OpenCode gratis: sin avisos de límite"];
+  return active.map((limit) => `OpenCode gratis: ${limit.modelID} agotado hasta ${formatClock(limit.until, now)}`);
+}
+
+export function formatLocalDayLabel(day: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return day;
+  const year = match[1] ?? "";
+  const month = match[2] ?? "";
+  const dayOfMonth = match[3] ?? "";
+  return `${dayOfMonth}/${month}/${year}`;
+}
+
+export function usageSinceNote(data: UsageBreakdownView): string {
+  if (data.sinceDay) {
+    return `El registro empezó el ${formatLocalDayLabel(data.sinceDay)}; no hay historial anterior.`;
+  }
+  return "El registro empieza el día en que se instala; todavía no hay consumo guardado.";
 }

@@ -4,6 +4,7 @@ import type { CrossProjectService } from "./cross-project.ts";
 import { parseModelRef, readString } from "./server-helpers.ts";
 import type { QuotaService } from "./quota.ts";
 import type { ProjectStore } from "./store.ts";
+import type { UsageService } from "./usage-ledger.ts";
 import type { SuggestionRuntime } from "./suggestions-runtime.ts";
 import type { CleanupThreadsParams, CleanupThreadsResult, SpawnThreadParams } from "./tools.ts";
 import type { ProjectsRpc } from "./rpc.ts";
@@ -99,6 +100,7 @@ export interface ProjectsRpcDeps {
   readonly deleteProject: (projectID: string) => Promise<{ readonly deleted: boolean }>;
   readonly suggestions: SuggestionRuntime;
   readonly quota: Pick<QuotaService, "read">;
+  readonly usage: UsageService;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

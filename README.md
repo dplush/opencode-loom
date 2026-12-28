@@ -125,6 +125,18 @@ Any program works if it prints this JSON to `stdout`:
 
 `status` is `ok`, `warning`, `exhausted`, `unavailable` or `disabled`. `window` is a length such as `5h`, `7d`, `weekly` or `monthly`. A prepaid provider sends `balance_amount` and no windows. The pace forecast follows the idea of Minerva by kidandcat (MIT).
 
+### Spending (local usage ledger)
+
+Under the subscriptions, **Cuotas** shows a **Gasto** section with **Hoy / 7 días / 30 días** and lists by model and by thread. It reads the local ledger Loom keeps in `~/.config/opencode/opencode-projects-usage.json` (beside the state file, never inside it).
+
+- **What is recorded:** each finished turn (succeeded, failed, interrupted or idle) and each compaction start reads the session's completed assistant messages for Loom Coordinators and threads. Only messages after that session's last mark (`time.created`, then `message.id`) enter; unfinished messages and invalid tokens or cost are ignored. Capture runs in the background, one pass per session at a time, so a slow `session.context` never delays turn handling.
+- **Aggregated buckets:** the file stores buckets by local day (`YYYY-MM-DD`), project, Coordinator (`threadID: null`) or thread, provider and model, with summed input, output, reasoning, cache read, cache write, catalog cost and message count. Writes are batched, atomic and compact JSON; pending work is re-read under a lock and merged against the disk marks, so several plugin instances never lose or double-count messages. A failed flush keeps pending data and retries.
+- **Storage and retention:** 90 local days; marks older than that are dropped. Read errors such as `EBUSY`/`EPERM` retry briefly and never quarantine a healthy file; only a file that was read and is not valid JSON/schema is set aside as `opencode-projects-usage.json.corrupt-*`, never deleted.
+- **No invented history:** the file stores `startedAt` when created, messages created before it are ignored, and `sinceDay` comes from `startedAt`.
+- **Cost:** totals and rows split **chargedUsd** (pay-as-you-go balance) from **equivalentUsd** (subscription catalog price). The panel shows both when non-zero, e.g. `1,20 $ de saldo · 14,50 $ equivalente en suscripciones`, and always notes that prices are catalog prices. Subscriptions include `claude-agent`, `antigravity-acp`, `opencode-go` and `google-ai-plan`.
+- **Free limits:** `free_limit` errors store an exhausted-until time per model. The panel lists only `opencode` models: **OpenCode gratis: sin avisos de límite**, or one **OpenCode gratis: &lt;modelo&gt; agotado hasta HH:mm** line per exhausted model.
+- **On demand:** the GUI asks `getUsageBreakdown` only while the Cuotas panel or dialog is open: immediately when opened or restored, and at most every 30 s while open using the existing quota poll (no new timer). Closed means zero requests. The RPC is read-only (disk + pending, no writes) and returns strict JSON totals for today, 7 days and 30 days by model, project and thread.
+
 ---
 
 ## Shortcuts & Slash Commands

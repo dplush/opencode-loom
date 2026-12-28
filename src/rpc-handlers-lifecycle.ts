@@ -19,6 +19,7 @@ export function createLifecycleRpcHandlers(deps: ProjectsRpcDeps) {
       const status = await deps.quota.read(readBool(rawInput, "force") === true);
       return { ...status, providers: status.providers.map((provider) => ({ ...provider })) };
     },
+    getUsageBreakdown: async () => deps.usage.breakdown(),
     restartCoordinator: async (rawInput: unknown, context: ProjectsRpcContext<"restartCoordinator">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
       const snapshot = await deps.restartCoordinator(projectID);

@@ -99,6 +99,12 @@ const TARGETS = [
     testFiles: ["src/v011-lifecycle.test.ts"],
     testNamePattern: "v0\\.11 lifecycle: pure helpers",
   },
+  {
+    name: "usage-ledger",
+    file: "src/usage-ledger.ts",
+    testFiles: ["src/v015-usage.test.ts"],
+    testNamePattern: "\\[v0\\.15\\]",
+  },
 ];
 
 /**
@@ -1185,6 +1191,20 @@ async function copyWorkspaceInto(workerDir) {
         path.join(srcDir, entry.name),
         path.join(workerDir, "src", entry.name),
       );
+    }
+  }
+
+  const guiDir = path.join(REPO_ROOT, "gui");
+  if (fsSync.existsSync(guiDir)) {
+    await fs.mkdir(path.join(workerDir, "gui"), { recursive: true });
+    const guiEntries = await fs.readdir(guiDir, { withFileTypes: true });
+    for (const entry of guiEntries) {
+      if (entry.isFile() && entry.name.endsWith(".ts")) {
+        await fs.copyFile(
+          path.join(guiDir, entry.name),
+          path.join(workerDir, "gui", entry.name),
+        );
+      }
     }
   }
 

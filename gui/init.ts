@@ -708,7 +708,10 @@ export default plugin.defineWindow((ctx) => {
     rpc.refreshAll(session?.id);
   });
 
-  const quota = createQuotaController(Server, () => { quotaSignal.Fire(); });
+  const quota = createQuotaController(Server, () => { quotaSignal.Fire(); }, () => {
+    const panelState = Layout.PanelState("quota");
+    return panelState === "visible" || panelState === "selected";
+  });
   ctx.Disposing.Connect(() => {
     quota.dispose();
     initEvents.cancelPendingRefresh();

@@ -28,6 +28,12 @@ import { fetchPrInfo } from "./pr-watcher.ts";
 import { findFileCollision, isSnoozeExpired, normalizeRepoFilePath } from "./queue.ts";
 import { createQuotaService } from "./quota.ts";
 import { registerProjectsRpc } from "./rpc-handlers.ts";
+import {
+  createUsageCapture,
+  createUsageLedger,
+  createUsageService,
+  defaultUsageLedgerPath,
+} from "./usage-ledger.ts";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
 import { CrossProjectLoopGuard, isCoordinatorSession } from "./security.ts";
 import {
@@ -82,12 +88,14 @@ const DEFAULT_DISPOSE_EVENT_TIMEOUT_MS = 5000;
 type TrackedEventType =
   | "session.execution.started" | "session.execution.succeeded" | "session.execution.failed"
   | "session.execution.interrupted" | "session.idle"
+  | "session.compaction.started"
   | "permission.asked" | "permission.replied"
   | "form.created" | "form.replied" | "form.cancelled";
 
 const TRACKED_EVENT_TYPES: ReadonlyArray<TrackedEventType> = [
   "session.execution.started", "session.execution.succeeded", "session.execution.failed",
   "session.execution.interrupted", "session.idle",
+  "session.compaction.started",
   "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
 ];
 
@@ -133,6 +141,18 @@ export interface ProjectsPluginOptions {
   readonly reconnectBackoffMs?: number;
   readonly reconnectMaxBackoffMs?: number;
   readonly disposeEventTimeoutMs?: number;
+  readonly usageLedgerPath?: string;
+}
+
+function isUsageCaptureEvent(type: string): boolean {
+  return (
+    type === "session.execution.succeeded" ||
+    type === "session.execution.failed" ||
+    type === "session.execution.interrupted" ||
+    type === "session.idle" ||
+    type === "session.compaction.started" ||
+    type === "experimental.idle"
+  );
 }
 
 export interface ExtractedTimelineResult {
@@ -201,6 +221,21 @@ export async function setupProjectsPlugin(
   const crossProjectLoopGuard = new CrossProjectLoopGuard();
   const cleanedLegacyContextSessions = new Set<string>();
   const state = createThreadRuntimeState(nowMs);
+  const usageLedger = createUsageLedger({
+    filePath: options?.usageLedgerPath ?? defaultUsageLedgerPath(store.filePath),
+    nowMs,
+  });
+  disposables.push(() => usageLedger.dispose());
+  const usageCapture = createUsageCapture({
+    ctx: {
+      session: {
+        context: (input) => ctx.session.context(input),
+      },
+    },
+    store,
+    ledger: usageLedger,
+    locationDirectory: ctx.location.directory,
+  });
   let rpcReg: Awaited<ReturnType<typeof registerProjectsRpc>> | undefined;
 
   const sendSyntheticNotice = async (sessionID: string, description: string, text: string): Promise<void> => {
@@ -543,6 +578,14 @@ export async function setupProjectsPlugin(
   let disposed = false;
   const eventQueue = createSessionEventQueue({
     run: async (event) => {
+      const usageSessionID = extractSessionID(event) ?? event.sessionID;
+      if (usageSessionID && isUsageCaptureEvent(event.type)) {
+        try {
+          usageCapture.schedule(usageSessionID);
+        } catch {
+          /* Usage accounting must never block turn handling. */
+        }
+      }
       if (event.type === "experimental.idle") {
         const sid = event.sessionID;
         if (!sid) return;
@@ -660,14 +703,35 @@ export async function setupProjectsPlugin(
     const retryHookReg = await ctx.session.hook("retry", async (event) => {
       if (!event.sessionID) return;
       const found = await store.findThreadBySession(event.sessionID);
-      if (!found || found.status === "resolved") return;
-      if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
+      let ownedByThisWorkspace = false;
+      if (found) {
+        ownedByThisWorkspace = isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory);
+      } else {
+        const coordinatorProject = await store.findProjectBySession(event.sessionID);
+        ownedByThisWorkspace =
+          coordinatorProject !== undefined &&
+          coordinatorProject.coordinatorSessionID === event.sessionID &&
+          isSameDir(ctx.location.directory, coordinatorProject.directory);
+      }
       const errorInfo = classifyProviderError(event.error);
-      if (!isLimitErrorKind(errorInfo.kind)) return;
       const decisionDelay = event.decision.retry && Number.isFinite(event.decision.delay) ? Math.max(0, event.decision.delay) : undefined;
       const retryAfterDelay = event.error.retryAfterMs !== undefined && Number.isFinite(event.error.retryAfterMs) ? Math.max(0, event.error.retryAfterMs) : undefined;
       const now = nowMs();
       const rateLimitedUntil = now + (decisionDelay ?? retryAfterDelay ?? DEFAULT_RATE_LIMIT_DELAY_MS);
+      if (ownedByThisWorkspace && errorInfo.kind === "free_limit") {
+        const providerID = readString(event.model, "providerID")?.trim();
+        const modelID = readString(event.model, "id")?.trim();
+        if (providerID && modelID) {
+          try {
+            await usageLedger.markFreeLimit(`${providerID}/${modelID}`, rateLimitedUntil);
+          } catch {
+            /* Ignore ledger failures inside the retry hook. */
+          }
+        }
+      }
+      if (!found || found.status === "resolved") return;
+      if (!ownedByThisWorkspace) return;
+      if (!isLimitErrorKind(errorInfo.kind)) return;
       const project = await store.getProject(found.projectID);
       const autoContinue = project ? isAutoContinueAfterLimitEnabled(project) : true;
       const hostExhausted = event.decision.retry === false;
@@ -755,6 +819,7 @@ export async function setupProjectsPlugin(
     archiveProject, unarchiveProject, restartCoordinator, pauseProject, resumeProject, deleteProject,
     suggestions: suggestionRuntime,
     quota: createQuotaService({ nowMs, signal: controller.signal }),
+    usage: createUsageService({ ledger: usageLedger, store, nowMs }),
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());
@@ -857,6 +922,7 @@ export async function setupProjectsPlugin(
     disposed = true;
     controller.abort();
     await eventQueue.drain(disposeEventTimeoutMs);
+    await usageCapture.dispose(disposeEventTimeoutMs);
     for (const dispose of disposables.reverse()) await dispose();
     if (backgroundTasks.size > 0) await Promise.allSettled([...backgroundTasks]);
     await notifier.dispose();

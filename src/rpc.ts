@@ -6,6 +6,7 @@ import { miscMethodSchemas } from "./rpc-schema-misc.ts";
 import { projectMethodSchemas } from "./rpc-schema-projects.ts";
 import { suggestionMethodSchemas } from "./rpc-schema-suggestions.ts";
 import { threadMethodSchemas } from "./rpc-schema-threads.ts";
+import { usageMethodSchemas } from "./rpc-schema-usage.ts";
 
 export const ProjectsRpc = Rpc.define({
   id: "projects",
@@ -16,6 +17,7 @@ export const ProjectsRpc = Rpc.define({
     ...miscMethodSchemas,
     ...crossProjectMethodSchemas,
     ...lifecycleMethodSchemas,
+    ...usageMethodSchemas,
   },
   events: {
     updated: {

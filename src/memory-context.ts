@@ -1,4 +1,4 @@
-import { quoteWorkerData } from "./security.ts";
+import { quoteWorkerData, redactSensitiveText } from "./security.ts";
 import type { ProjectRecord } from "./types.ts";
 
 export const CONTEXT_MEMORY_ENTRY_MAX_CHARS = 160;
@@ -57,9 +57,11 @@ export function formatSharedMemoryLines(project: ProjectRecord, heading: string)
   const lines: string[] = ["", heading];
   let truncated = false;
   for (const entry of entries) {
-    const normalized = normalizeMemoryLine(entry.content);
+    const safeKey = redactSensitiveText(entry.key);
+    const safeContent = redactSensitiveText(entry.content);
+    const normalized = normalizeMemoryLine(safeContent);
     if (normalized.length > CONTEXT_MEMORY_ENTRY_MAX_CHARS) truncated = true;
-    lines.push(`- **${quoteWorkerData(entry.key)}**: ${quoteWorkerData(truncateMemoryForContext(entry.content))}`);
+    lines.push(`- ${quoteWorkerData(`**${safeKey}**: ${truncateMemoryForContext(safeContent)}`)}`);
   }
   if (truncated) lines.push(CONTEXT_MEMORY_TRUNCATED_HINT);
   return lines;

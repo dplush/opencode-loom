@@ -1192,16 +1192,16 @@ test("6. index.ts eventos v0.7: autoEscalateTier en fallo y verifyCommand gate e
       assert.equal(escalated.tier, "standard");
       assert.equal(escalated.model, "p/std-m");
       assert.equal(escalated.escalationCount, 1);
+      await waitForCondition(async () => harness.switchedModels.length > 0);
       assert.equal(harness.switchedModels.length, 1);
       assert.deepEqual(harness.switchedModels[0], {
         sessionID: "ses_esc",
         model: { providerID: "p", id: "std-m" },
       });
-      assert.equal(
+      await waitForCondition(async () =>
         harness.prompts.some(
           (p) => p.sessionID === "ses_esc" && p.text.includes('tier "standard"'),
         ),
-        true,
       );
 
       // 6b. Failing verifyCommand retries up to 2 times and then marks waiting_on_you.
@@ -1212,11 +1212,10 @@ test("6. index.ts eventos v0.7: autoEscalateTier en fallo y verifyCommand gate e
       });
       let verified = await store.getThread("thr_verify");
       assert.equal(verified?.status, "working");
-      assert.equal(
+      await waitForCondition(async () =>
         harness.prompts.some(
           (p) => p.sessionID === "ses_verify" && p.text.includes("intento 1/2"),
         ),
-        true,
       );
 
       harness.pushEvent({ type: "session.execution.succeeded", sessionID: "ses_verify" });

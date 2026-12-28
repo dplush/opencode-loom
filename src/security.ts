@@ -171,19 +171,34 @@ export async function resolveSafeArtifactPath(
 // (not just as a suffix), so AWS_ACCESS_KEY_ID, SECRET_KEY_BASE and
 // GITHUB_TOKEN_ENV are redacted too (F4). Both variants are case-insensitive.
 const SECRET_NAME_KEYWORDS =
-  "(?:CONNECTION_STRING|REFRESH_TOKEN|CLIENT_SECRET|CLIENT_ID|PRIVATE_KEY|ACCESS_TOKEN|ACCESS_KEY|AUTH_TOKEN|SECRET_KEY|API_KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN)";
+  "(?:CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGODB_URI|MONGO_URI|REFRESH_TOKEN|CLIENT_SECRET|CLIENT_ID|PRIVATE_KEY|ACCESS_TOKEN|ACCESS_KEY|AUTH_TOKEN|SECRET_KEY|SIGNING_KEY|API_KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN)";
 
 const SECRET_NAME_PATTERN = `[A-Za-z0-9_]*${SECRET_NAME_KEYWORDS}[A-Za-z0-9_]*`;
 
 const ENV_ASSIGNMENT_REGEX = new RegExp(
-  `\\b(${SECRET_NAME_PATTERN})([ \\t]*=[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|[^\\s\\r\\n\`]+)`,
+  `\\b(${SECRET_NAME_PATTERN})([ \\t]*=(?![=>])[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|(?:(?!<\\/?worker-data\\b)[^\\s\\r\\n\`])+)`,
   "gi",
 );
 
 const ENV_COLON_REGEX = new RegExp(
-  `\\b(${SECRET_NAME_PATTERN})([ \\t]*:[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|[^\\s\\r\\n\`,}]+)`,
+  `\\b(${SECRET_NAME_PATTERN})([ \\t]*:(?!:)[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|(?:(?!<\\/?worker-data\\b)[^\\s\\r\\n\`,}])+)`,
   "gi",
 );
+
+const PEM_BEGIN_REGEX = /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?)-----/g;
+
+// A key cut off before its END marker (truncated summaries, streamed output).
+const TRUNCATED_PEM_REGEX =
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\r|\\n)+[A-Za-z0-9+/=]{16,})+/g;
+
+const URL_CREDENTIALS_REGEX =
+  /\b([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@\s/?#<>"'`]*:)([^@\s/?#<>"'`]+)(@)/gi;
+
+const AUTHORIZATION_BASIC_REGEX =
+  /\b(Authorization["']?[ \t]*[:=][ \t]*["']?Basic)[ \t]+[A-Za-z0-9+/=_-]{4,}/gi;
+
+const COOKIE_HEADER_REGEX =
+  /\b((?:Set-)?Cookie["']?[ \t]*:[ \t]*)(?:"[^"\r\n=]*=[^"\r\n]*"|'[^'\r\n=]*=[^'\r\n]*'|[^\s\r\n"'`<=;]+=(?:(?!<\/?worker-data\b)[^\r\n"'`])*)/gi;
 
 const BEARER_TOKEN_REGEX =
   /\b(Bearer)[ \t]+(?=[A-Za-z0-9._~+/-]*[0-9._+/=-]|[A-Za-z0-9._~+/-]{16,})[A-Za-z0-9._~+/-]+=*/gi;
@@ -198,9 +213,47 @@ const WIN_USER_PATH_REGEX = /(?<![A-Za-z0-9_])[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`
 const MAC_USER_PATH_REGEX = /(?<=^|[\s"'`(=:,[{<])\/Users\/[^/\s"'`<>|;,)]+/g;
 const LINUX_USER_PATH_REGEX = /(?<=^|[\s"'`(=:,[{<])\/home\/[^/\s"'`<>|;,)]+/g;
 
+function redactPemBlocks(text: string): string {
+  if (!text.includes("PRIVATE KEY")) return text;
+  const endFloor = text.lastIndexOf("-----END ");
+  if (endFloor === -1) return text;
+
+  let out = "";
+  let cursor = 0;
+  const missingEnd = new Set<string>();
+  PEM_BEGIN_REGEX.lastIndex = 0;
+
+  while (true) {
+    const match = PEM_BEGIN_REGEX.exec(text);
+    if (!match) break;
+    const start = match.index;
+    if (start < cursor) continue;
+    const bodyStart = start + match[0].length;
+    if (bodyStart > endFloor) break;
+    const label = match[1];
+    if (!label || missingEnd.has(label)) continue;
+    const endMarker = `-----END ${label}-----`;
+    const endIdx = text.indexOf(endMarker, bodyStart);
+    if (endIdx === -1) {
+      missingEnd.add(label);
+      continue;
+    }
+    out += `${text.slice(cursor, start)}[REDACTED]`;
+    cursor = endIdx + endMarker.length;
+    PEM_BEGIN_REGEX.lastIndex = cursor;
+  }
+
+  if (cursor === 0) return text;
+  return out + text.slice(cursor);
+}
+
 export function redactSensitiveText(text: string): string {
   if (!text) return text;
-  return text
+  return redactPemBlocks(text)
+    .replace(TRUNCATED_PEM_REGEX, "[REDACTED]")
+    .replace(AUTHORIZATION_BASIC_REGEX, "$1 [REDACTED]")
+    .replace(COOKIE_HEADER_REGEX, "$1[REDACTED]")
+    .replace(URL_CREDENTIALS_REGEX, "$1$2[REDACTED]$4")
     .replace(ENV_ASSIGNMENT_REGEX, "$1$2[REDACTED]")
     .replace(ENV_COLON_REGEX, "$1$2[REDACTED]")
     .replace(BEARER_TOKEN_REGEX, "$1 [REDACTED]")

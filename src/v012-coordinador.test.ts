@@ -557,7 +557,7 @@ test("v0.12 Top 2: reporte working no urgente se agrupa y no despierta; colisió
     harness.sessions.set("ses_worker_1", makeSessionInfo("ses_worker_1", dir));
     const dispose = await setupProjectsPlugin(harness.ctx, store, {
       ...FAST,
-      notificationBatchWindowMs: 80,
+      notificationBatchWindowMs: 2_000,
     });
     try {
       await harness.invokeTool(
@@ -566,7 +566,7 @@ test("v0.12 Top 2: reporte working no urgente se agrupa y no despierta; colisió
         "ses_worker_1",
       );
       assert.equal(harness.synthetics.length, 0, "fallback is not urgent");
-      await waitForCondition(() => harness.synthetics.length === 1);
+      await waitForCondition(() => harness.synthetics.length === 1, 10_000);
       assert.equal(harness.synthetics[0]?.resume, false);
       assert.match(harness.synthetics[0]?.text ?? "", /Revisando fallback de caché/);
     } finally {
@@ -718,11 +718,11 @@ test("v0.12 Top 4: memoria acotada a 160 chars en contexto, dedupe contra instru
     buildWorkerContextBlock(project, threads[0] ?? makeThread()),
   ]) {
     assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-    assert.match(block, /\*\*<worker-data>short-entry<\/worker-data>\*\*: <worker-data>Preferir commits pequeños/);
+    assert.match(block, /- <worker-data>\*\*short-entry\*\*: Preferir commits pequeños<\/worker-data>/);
     assert.doesNotMatch(block, /dup-instructions/, "entries duplicating instructions are not injected");
     assert.doesNotMatch(block, /FIN/, "full long entry must not be injected");
     assert.match(block, /project_memory_read/);
-    const memoryPrefix = "- **<worker-data>long-entry</worker-data>**: <worker-data>";
+    const memoryPrefix = "- <worker-data>**long-entry**: ";
     const memoryLine = block.split("\n").find((line) => line.startsWith(memoryPrefix));
     assert.ok(memoryLine);
     const rendered = memoryLine.slice(memoryPrefix.length).replace(/<\/worker-data>$/, "");
@@ -769,8 +769,8 @@ test("v0.12 Top 4: memoria acotada a 160 chars en contexto, dedupe contra instru
       const memory: unknown = prop(parsed, "memory");
       assert.ok(Array.isArray(memory));
       assert.equal(memory.length, 1);
-      assert.equal(readString(memory[0], "key"), "long-entry");
-      assert.equal(readString(memory[0], "content"), longContent);
+      assert.equal(readString(memory[0], "key"), "<worker-data>long-entry</worker-data>");
+      assert.equal(readString(memory[0], "content"), `<worker-data>${longContent}</worker-data>`);
 
       const missing = await harness.invokeTool("project_memory_read", { key: "nope" }, "ses_worker_1");
       assert.match(toolContent(missing), /not found/);

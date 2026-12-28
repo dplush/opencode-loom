@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import { quoteWorkerData, redactSensitiveText } from "./security.ts";
 import { readString } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 
@@ -33,8 +34,8 @@ export function registerMemoryTools(editor: MemoryToolEditor, store: ProjectStor
           {
             projectID: project.id,
             memory: entries.map((entry) => ({
-              key: entry.key,
-              content: entry.content,
+              key: quoteWorkerData(redactSensitiveText(entry.key)),
+              content: quoteWorkerData(redactSensitiveText(entry.content)),
               updatedAt: entry.updatedAt,
             })),
           },

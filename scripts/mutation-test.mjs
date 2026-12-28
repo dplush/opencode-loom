@@ -30,8 +30,8 @@ const TARGETS = [
   {
     name: "security",
     file: "src/security.ts",
-    testFiles: ["src/v07.test.ts", "src/mutation-gaps.test.ts", "src/v012-tests.test.ts"],
-    testNamePattern: "security\\.ts|handoff\\.ts|\\[security\\]",
+    testFiles: ["src/v07.test.ts", "src/mutation-gaps.test.ts", "src/v012-tests.test.ts", "src/v0121-e.test.ts"],
+    testNamePattern: "security\\.ts|handoff\\.ts|\\[security\\]|v0\\.12\\.1(?: E|-e)",
   },
   {
     name: "queue",

@@ -1775,7 +1775,7 @@ test("[v012][cross] decideApproval cubre missing_message, invalid_manage_request
     assert.equal(deliveredNotice.sessionID, "ses_coord_dst");
     assert.equal(prop(deliveredNotice.metadata, "fromSessionID"), "ses_initiator");
 
-    // Manage approval with decision "once" does not enable external access; "always" does.
+    // Manage approval with decision "once" does not save a permission; "always" saves per-origin manage permission.
     const execSource = (await store.getProject("proj_src")) ?? source;
     const manageOnce = await harness.service.requestManage({
       source: execSource,
@@ -1807,7 +1807,9 @@ test("[v012][cross] decideApproval cubre missing_message, invalid_manage_request
     if (manageAlways.status !== "pending") return;
     const alwaysResult = await harness.service.decideApproval(manageAlways.approvalID, "always");
     assert.equal(alwaysResult.delivered, true);
-    assert.equal((await store.getProject("proj_dst"))?.allowExternalAccess, true);
+    const dstAfterManageAlways = await store.getProject("proj_dst");
+    assert.notEqual(dstAfterManageAlways?.allowExternalAccess, true);
+    assert.deepEqual(dstAfterManageAlways?.crossProjectManageAllowList, ["proj_src"]);
     assert.ok(harness.events.some((item) => item.reason === "cross_project_external_access"));
     assert.equal((await store.getThread("thr_x"))?.status, "idle");
   });
@@ -2117,6 +2119,8 @@ test("[v012][notify] notifier con ventana 0 entrega de inmediato sin temporizado
     try {
       const thread = await store.getThread("thr_zero");
       assert.ok(thread);
+      assert.equal(await notifier.flushProject("proj_1"), false);
+      assert.equal(notifier.pendingPassiveCount(), 0);
       assert.equal(await notifier.notifyCoordinator(project, thread, "Entrega directa"), true);
       // With window 0 there is no batcher: wakeable notices are delivered without ticking any timer.
       assert.equal(harness.synthetics.length, 1);
@@ -2404,6 +2408,56 @@ test("[v012][server-usage] ThreadNotificationBatcher: flushProject booleanos, sh
       await settle();
       assert.deepEqual(invalidFlushes, [projectID]);
     }
+
+    // Wake-status preservation, maxWaitMs=0, wrapWorkerData, and removeThread.
+    const wrappedFlushes: Array<{ text: string; status: string }> = [];
+    const wrapped = new ThreadNotificationBatcher({
+      windowMs: 100,
+      maxWaitMs: 0,
+      wrapWorkerData: true,
+      onFlush: (batch) => {
+        const first = batch.items[0];
+        if (first) wrappedFlushes.push({ text: batch.text, status: first.status });
+      },
+    });
+    wrapped.enqueue({ ...item("proj_w"), status: "waiting_on_you", headline: "API_KEY=secret1" });
+    await settle();
+    assert.equal(wrappedFlushes.length, 1);
+    assert.match(wrappedFlushes[0]?.text ?? "", /<worker-data>API_KEY=\[REDACTED\]<\/worker-data>/);
+
+    const noDowngradeFlushes: string[] = [];
+    const noDowngrade = new ThreadNotificationBatcher({
+      windowMs: 50,
+      maxWaitMs: 200,
+      onFlush: (batch) => {
+        const first = batch.items[0];
+        if (first) noDowngradeFlushes.push(first.status);
+      },
+    });
+    noDowngrade.enqueue({ ...item("proj_r"), status: "ready_for_review" });
+    noDowngrade.enqueue({ ...item("proj_r"), status: "idle" });
+    noDowngrade.enqueue({ ...item("proj_l"), status: "landing" });
+    noDowngrade.enqueue({ ...item("proj_l"), status: "idle" });
+    noDowngrade.enqueue({ ...item("proj_rm"), otherThreadID: "thr_other_rm" });
+    assert.equal(noDowngrade.removeThread("thr_other_rm"), 1);
+    assert.equal(noDowngrade.pendingCount("proj_rm"), 0);
+    t.mock.timers.tick(50);
+    await settle();
+    assert.deepEqual(noDowngradeFlushes.sort(), ["landing", "ready_for_review"]);
+
+    // Non-empty removeThread leaving another item keeps bucket; negative maxWaitMs defaults to 2x windowMs.
+    const partial = new ThreadNotificationBatcher({
+      windowMs: 100,
+      maxWaitMs: -1,
+      onFlush: () => undefined,
+    });
+    partial.enqueue({ ...item("proj_p"), threadID: "thr_keep" });
+    partial.enqueue({ ...item("proj_p"), threadID: "thr_drop" });
+    assert.equal(partial.removeThread("thr_drop"), 1);
+    assert.equal(partial.pendingCount("proj_p"), 1);
+    assert.equal(partial.removeThread("thr_keep"), 1);
+    assert.equal(partial.pendingCount("proj_p"), 0);
+    await partial.dispose();
   } finally {
     t.mock.timers.reset();
   }
@@ -2459,9 +2513,11 @@ test("[v012][security] normalizeForCompare no permite escapes por mayúsculas en
     await fs.writeFile(path.join(lower, "secret.txt"), "secret\n", "utf8");
     const candidate = path.join(lower, "secret.txt");
     const result = await resolveSafeArtifactPath(upper, candidate);
-    if (process.platform === "win32") {
-      // On Windows both paths resolve case-insensitively; on a case-sensitive filesystem the
-      // lowercase path escapes the uppercase base and must be rejected before realpath.
+    const upperStat = await fs.stat(upper);
+    const lowerStat = await fs.stat(lower);
+    const sameDirOnDisk = upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino;
+    if (process.platform === "win32" || sameDirOnDisk) {
+      // On a case-insensitive filesystem both spellings point to the same directory.
       assert.ok("resolvedPath" in result);
     } else {
       assert.ok("error" in result, "case-different sibling directory must not be treated as inside base");

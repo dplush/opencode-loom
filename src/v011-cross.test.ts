@@ -529,7 +529,7 @@ test("v0.11 cross: aprobación de mensajes por par, denegación, allowlist y apa
       const projAAfterDeny = await store.getProject("proj_a");
       assert.equal((projAAfterDeny?.pendingCrossProjectApprovals ?? []).length, 0);
 
-      // "Permitir siempre" adds the pair to both projects and sends immediately afterwards.
+      // "Permitir siempre" adds the pair only to the origin project and sends immediately afterwards.
       const pending3 = await harness.callTool(
         "project_message_project",
         { targetProjectNameOrID: "proj_b", message: "Tercer mensaje" },
@@ -547,7 +547,7 @@ test("v0.11 cross: aprobación de mensajes por par, denegación, allowlist y apa
       const projAAllow = await store.getProject("proj_a");
       const projBAllow = await store.getProject("proj_b");
       assert.deepEqual(projAAllow?.crossProjectAllowList, ["proj_b"]);
-      assert.deepEqual(projBAllow?.crossProjectAllowList, ["proj_a"]);
+      assert.equal((projBAllow?.crossProjectAllowList ?? []).length, 0);
       assert.equal((projAAllow?.pendingCrossProjectApprovals ?? []).length, 0);
 
       // Fourth message sends directly without creating a pending request.
@@ -563,7 +563,11 @@ test("v0.11 cross: aprobación de mensajes por par, denegación, allowlist y apa
       const projADirect = await store.getProject("proj_a");
       assert.equal((projADirect?.pendingCrossProjectApprovals ?? []).length, 0);
 
-      // Immediate bounce B -> A is blocked by the loop guard (no synthetic delivered).
+      // Grant B -> A explicitly (always from A only allowed A -> B); immediate bounce is blocked by the loop guard.
+      await store.mutateProject("proj_b", (project) => ({
+        ...project,
+        crossProjectAllowList: ["proj_a"],
+      }));
       const syntheticsBeforeBounce = harness.synthetics.length;
       const bounced = await harness.callTool(
         "project_message_project",
@@ -793,7 +797,7 @@ test("v0.11 cross: lectura de otro proyecto con allowExternalAccess, aprobación
       assert.notEqual(dstAfterOnce?.allowExternalAccess, true);
       assert.equal(hasEvent(harness, "proj_r_dst", "cross_project_external_access"), true);
 
-      // Second read still asks for approval; "Permitir siempre" enables allowExternalAccess on the target.
+      // Second read still asks for approval; "Permitir siempre" saves a per-origin read permission on the target.
       const pendingRead2 = await harness.callTool(
         "project_read_project",
         { projectID: "proj_r_dst" },
@@ -809,9 +813,10 @@ test("v0.11 cross: lectura de otro proyecto con allowExternalAccess, aprobación
       });
       assert.equal(prop(decidedReadAlways, "delivered"), true);
       const dstAfterAlways = await store.getProject("proj_r_dst");
-      assert.equal(dstAfterAlways?.allowExternalAccess, true);
+      assert.notEqual(dstAfterAlways?.allowExternalAccess, true);
+      assert.deepEqual(dstAfterAlways?.crossProjectReadAllowList, ["proj_r_src"]);
 
-      // With allowExternalAccess enabled the next read returns the summary directly (no pending, no synthetic).
+      // With the saved read permission the next read returns the summary directly (no pending, no synthetic).
       const syntheticsBeforeDirect = harness.synthetics.length;
       const directRead = await harness.callTool(
         "project_read_project",
@@ -835,6 +840,10 @@ test("v0.11 cross: lectura de otro proyecto con allowExternalAccess, aprobación
         prop(prop(prop(updateOff, "snapshot"), "project"), "allowExternalAccess"),
         false,
       );
+      await store.mutateProject("proj_r_dst", (project) => ({
+        ...project,
+        crossProjectReadAllowList: undefined,
+      }));
       const pendingRead3 = await harness.callTool(
         "project_read_project",
         { projectID: "proj_r_dst" },
@@ -1033,7 +1042,7 @@ test("v0.11 cross: gestión externa de hilos (stop/rename/resolve/reopen) con ap
       assert.equal(renameSynthetic.text.includes("titulo-secreto"), false);
       assert.equal(hasEvent(harness, "proj_m_dst", "thread_renamed"), true);
 
-      // Resolve asks for approval; "Permitir siempre" enables allowExternalAccess on the target.
+      // Resolve asks for approval; "Permitir siempre" saves a per-origin manage permission on the target.
       const pendingResolve = await harness.callTool(
         "project_manage_external_thread",
         { projectID: "proj_m_dst", threadID: "thr_m1", action: "resolve" },
@@ -1049,7 +1058,8 @@ test("v0.11 cross: gestión externa de hilos (stop/rename/resolve/reopen) con ap
       });
       assert.equal(prop(approvedResolve, "delivered"), true);
       const dstAfterAlways = await store.getProject("proj_m_dst");
-      assert.equal(dstAfterAlways?.allowExternalAccess, true);
+      assert.notEqual(dstAfterAlways?.allowExternalAccess, true);
+      assert.deepEqual(dstAfterAlways?.crossProjectManageAllowList, ["proj_m_src"]);
       const threadAfterResolve = await store.getThread("thr_m1");
       assert.equal(threadAfterResolve?.status, "resolved");
       assert.equal(threadAfterResolve?.subtitle, "Resuelto");
@@ -1057,7 +1067,7 @@ test("v0.11 cross: gestión externa de hilos (stop/rename/resolve/reopen) con ap
       const resolveSynthetic = harness.synthetics[harness.synthetics.length - 1];
       assert.equal(resolveSynthetic?.metadata?.kind, "cross_project_manage_result");
 
-      // With allowExternalAccess enabled, actions run directly.
+      // With the saved manage permission, actions run directly.
       const reopenResult = await harness.callTool(
         "project_manage_external_thread",
         { projectID: "proj_m_dst", threadID: "thr_m1", action: "reopen" },
@@ -1170,10 +1180,15 @@ test("v0.11 cross: fallos sintéticos, proyecto eliminado y helpers puros", asyn
       assert.equal(prop(failedRead, "delivered"), false);
       harness.failSyntheticSessions.delete("ses_coord_x");
       const targetY = await store.getProject("proj_y");
-      assert.equal(targetY?.allowExternalAccess, true);
+      assert.notEqual(targetY?.allowExternalAccess, true);
+      assert.deepEqual(targetY?.crossProjectReadAllowList, ["proj_x"]);
 
       // Deleting the target while a request is pending resolves gracefully as missing_project.
       await harness.callRpc("updateProject", { projectID: "proj_y", allowExternalAccess: false });
+      await store.mutateProject("proj_y", (project) => ({
+        ...project,
+        crossProjectReadAllowList: undefined,
+      }));
       const pendingAfterReset = await harness.callTool(
         "project_read_project",
         { projectID: "proj_y" },
@@ -1218,7 +1233,7 @@ test("v0.11 cross: fallos sintéticos, proyecto eliminado y helpers puros", asyn
   assert.equal(alpha.allowExternalAccess, undefined);
   assert.equal(isCrossProjectPairAllowed(alpha, beta), false);
   assert.equal(isCrossProjectPairAllowed({ ...alpha, crossProjectAllowList: ["proj_b"] }, beta), true);
-  assert.equal(isCrossProjectPairAllowed(alpha, { ...beta, crossProjectAllowList: ["proj_a"] }), true);
+  assert.equal(isCrossProjectPairAllowed(alpha, { ...beta, crossProjectAllowList: ["proj_a"] }), false);
   assert.equal(findProjectByReference([alpha, beta], " proj_b ")?.id, "proj_b");
   assert.equal(findProjectByReference([alpha, beta], " beta ")?.id, "proj_b");
   assert.equal(findProjectByReference([alpha, beta], "gamma"), undefined);

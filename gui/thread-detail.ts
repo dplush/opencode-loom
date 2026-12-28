@@ -14,6 +14,7 @@ import {
   detailMessagesKey,
   detailStreamingKey,
   formsDigest,
+  hashText,
   messagesSignature,
   permissionsDigest,
   prDigest,
@@ -75,6 +76,12 @@ export function renderThreadDetail(
   const combinedForms = mergePendingForms(
     extractPendingForms(thread),
     timeline.pendingForms ?? [],
+  );
+  const permissionBusyDigest = hashText(
+    Array.from(app.pendingPermissionBusy)
+      .filter((key) => combinedPermissions.some((perm) => perm.requestID === key))
+      .sort()
+      .join(","),
   );
   const projectDefaultModel = formatModelRef(snap.project.threadModel);
   const activeModelRef =
@@ -621,6 +628,7 @@ export function renderThreadDetail(
             sessionId,
             permissionsDigest: permissionsDigest(combinedPermissions),
             formsDigest: formsDigest(combinedForms),
+            pendingPermissionBusy: permissionBusyDigest,
           }),
           cardsZone,
         ),

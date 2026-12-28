@@ -249,6 +249,8 @@ export interface ProjectRecord {
   readonly updatedAt: number;
   readonly allowExternalAccess?: boolean;
   readonly crossProjectAllowList?: readonly string[];
+  readonly crossProjectReadAllowList?: readonly string[];
+  readonly crossProjectManageAllowList?: readonly string[];
   readonly pendingCrossProjectApprovals?: readonly CrossProjectApproval[];
   readonly archived?: boolean;
   readonly archivedAt?: number;

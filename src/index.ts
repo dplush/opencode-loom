@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { createCrossProjectService } from "./cross-project.ts";
-import { createEventController } from "./events.ts";
+import { createEventController, createSessionEventQueue } from "./events.ts";
 import {
   buildRateLimitWaitingPatch,
   isAutoContinueAfterLimitEnabled,
@@ -13,8 +13,9 @@ import {
   extractTextFromToolResult,
   sleepWithSignal,
 } from "./plugin-helpers.ts";
-import { classifyProviderError, isLimitErrorKind, isSessionNotFoundError } from "./errors.ts";
+import { classifyProviderError, isLimitErrorKind } from "./errors.ts";
 import { createProjectRuntime } from "./project-runtime.ts";
+import { createReconcileRuntime } from "./reconcile-runtime.ts";
 import {
   buildCoordinatorContextBlock,
   buildWorkerContextBlock,
@@ -36,7 +37,6 @@ import {
   isSameDir as isSameDirImpl,
   normalizeDir as normalizeDirImpl,
   parseModelRef as parseModelRefImpl,
-  prop,
   readString,
   shortPath,
   summarizeToolActivity,
@@ -60,7 +60,6 @@ import type {
   ProjectRecord,
   ThreadPrInfo,
   ThreadRecord,
-  ThreadStatus,
   ThreadTimelineMessage,
   ThreadTodoItem,
   TokenCostSummary,
@@ -76,6 +75,7 @@ const SNOOZE_CHECK_INTERVAL_MS = 30 * 1000;
 const MAX_TOUCHED_FILES = 60;
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60 * 1000;
 const DEFAULT_NOTIFICATION_BATCH_WINDOW_MS = 12000;
+const DEFAULT_DISPOSE_EVENT_TIMEOUT_MS = 5000;
 
 type TrackedEventType =
   | "session.execution.started" | "session.execution.succeeded" | "session.execution.failed"
@@ -128,6 +128,9 @@ export interface ProjectsPluginOptions {
   readonly notificationBatchWindowMs?: number;
   readonly fetchPrInfo?: (repoDir: string, prRef: string) => Promise<ThreadPrInfo | undefined>;
   readonly firstTurnSetup?: boolean;
+  readonly reconnectBackoffMs?: number;
+  readonly reconnectMaxBackoffMs?: number;
+  readonly disposeEventTimeoutMs?: number;
 }
 
 export interface ExtractedTimelineResult {
@@ -181,6 +184,9 @@ export async function setupProjectsPlugin(
     (options === undefined || options.now !== undefined ? 0 : DEFAULT_NOTIFICATION_BATCH_WINDOW_MS);
   const fetchPrInfoImpl = options?.fetchPrInfo ?? fetchPrInfo;
   const firstTurnSetupEnabled = options?.firstTurnSetup ?? options?.now === undefined;
+  const minReconnectBackoffMs = options?.reconnectBackoffMs ?? MIN_RECONNECT_BACKOFF_MS;
+  const maxReconnectBackoffMs = options?.reconnectMaxBackoffMs ?? MAX_RECONNECT_BACKOFF_MS;
+  const disposeEventTimeoutMs = options?.disposeEventTimeoutMs ?? DEFAULT_DISPOSE_EVENT_TIMEOUT_MS;
   const disposables: Array<() => Promise<void> | void> = [];
   const controller = new AbortController();
   disposables.push(() => controller.abort());
@@ -269,6 +275,21 @@ export async function setupProjectsPlugin(
     promptWithSessionRecovery,
     markThreadWaitingError,
   } = threadRuntime;
+
+  const reconcileRuntime = createReconcileRuntime({
+    ctx,
+    store,
+    nowMs,
+    state,
+    locationDirectory: ctx.location.directory,
+    signal: controller.signal,
+    emitChange,
+    syncCoordinatorContext,
+    notifyCoordinator,
+    clearCollisionsWithThread,
+    clearNotifyThread: notifier.clearThread,
+    drainProjectQueue,
+  });
 
   const projectRuntime = createProjectRuntime({
     ctx,
@@ -439,7 +460,11 @@ export async function setupProjectsPlugin(
     if (!normalizedPath && !nextSubtitle) return;
 
     const hadCollisionsBefore = (found.collisions?.length ?? 0) > 0;
-    const needsStatusChange = found.status !== "working" && found.status !== "waiting_on_you";
+    // A tool call proves a turn is running, so it may wake a parked thread, but never in a paused project.
+    const needsStatusChange =
+      found.status !== "working" &&
+      found.status !== "waiting_on_you" &&
+      (await store.getProject(found.projectID))?.paused !== true;
     const useDurableMutation = collisionWarning !== undefined || needsStatusChange;
     const updater = (current: ThreadRecord): ThreadRecord | undefined => {
       let nextTouched = current.touchedFiles;
@@ -459,15 +484,17 @@ export async function setupProjectsPlugin(
         nextCollisions = [...filtered, collisionWarning].slice(-20);
         collisionsChanged = true;
       }
-      const resolvedSubtitle = nextSubtitle ?? current.subtitle;
-      if (!touchedChanged && !collisionsChanged && resolvedSubtitle === current.subtitle && current.rateLimitedUntil === undefined) return undefined;
+      // Only wake the state this hook observed: if it changed meanwhile, the newer state wins.
+      const wakes = needsStatusChange && current.status === found.status;
+      const resolvedSubtitle =
+        wakes || current.status === "working" ? nextSubtitle ?? current.subtitle : current.subtitle;
+      if (!wakes && !touchedChanged && !collisionsChanged && resolvedSubtitle === current.subtitle) return undefined;
       return {
         ...current,
-        status: current.status === "waiting_on_you" ? "waiting_on_you" : "working",
         subtitle: resolvedSubtitle,
-        ...(nextTouched !== undefined ? { touchedFiles: nextTouched } : {}),
-        ...(nextCollisions !== undefined ? { collisions: nextCollisions } : {}),
-        rateLimitedUntil: undefined,
+        ...(wakes ? { status: "working" as const, rateLimitedUntil: undefined } : {}),
+        ...(touchedChanged && nextTouched !== undefined ? { touchedFiles: nextTouched } : {}),
+        ...(collisionsChanged && nextCollisions !== undefined ? { collisions: nextCollisions } : {}),
         updatedAt: nowMs(),
       };
     };
@@ -507,6 +534,24 @@ export async function setupProjectsPlugin(
     clearNotifyThread: notifier.clearThread,
   });
   const handleEvent = eventController.handleEvent;
+
+  let disposed = false;
+  const eventQueue = createSessionEventQueue({
+    run: async (event) => {
+      if (event.type === "experimental.idle") {
+        const sid = event.sessionID;
+        if (!sid) return;
+        const found = await store.findThreadBySession(sid);
+        if (!found || found.status === "resolved") return;
+        if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
+        await eventController.finalizeWorkerTurn(found.id, "experimental.idle");
+        return;
+      }
+      await handleEvent(event);
+    },
+    sessionIDFor: (event) => extractSessionID(event) ?? event.sessionID,
+    isStopped: () => disposed || controller.signal.aborted,
+  });
 
   let stepHookRegistered = false;
   if (ctx.session.hook) {
@@ -596,7 +641,7 @@ export async function setupProjectsPlugin(
         const wasWaiting = state.isWaitingBackground(found.id);
         state.setWaitingBackground(found.id, false);
         if (wasWaiting || found.status === "working") {
-          await eventController.finalizeWorkerTurn(found.id);
+          await eventQueue.dispatch({ type: "experimental.idle", sessionID: event.sessionID });
         }
       } catch {
         /* Never block session idle handling if pending flush fails. */
@@ -705,41 +750,27 @@ export async function setupProjectsPlugin(
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());
 
-  let disposed = false;
-  const inFlightEvents = new Set<Promise<void>>();
-  const handleEventTracked = async (event: { readonly type: string }): Promise<void> => {
-    if (disposed) return;
-    const promise = (async () => {
-      try {
-        await handleEvent(event);
-      } catch {
-        /* Isolate per-event errors. */
-      }
-    })();
-    inFlightEvents.add(promise);
-    try {
-      await promise;
-    } finally {
-      inFlightEvents.delete(promise);
-    }
-  };
-
   void (async () => {
-    let backoffMs = MIN_RECONNECT_BACKOFF_MS;
+    let backoffMs = minReconnectBackoffMs;
+    let needsReconnectReconcile = false;
     while (!disposed && !controller.signal.aborted) {
+      if (needsReconnectReconcile) {
+        needsReconnectReconcile = false;
+        trackBackground(reconcileRuntime.reconcileStaleWorkingThreads());
+      }
       try {
         for await (const event of ctx.event.subscribe({ types: TRACKED_EVENT_TYPES, signal: controller.signal })) {
-          backoffMs = MIN_RECONNECT_BACKOFF_MS;
+          backoffMs = minReconnectBackoffMs;
           if (disposed || controller.signal.aborted) break;
-          await handleEventTracked(event);
-          if (disposed || controller.signal.aborted) break;
+          void eventQueue.dispatch(event);
         }
         if (disposed || controller.signal.aborted) break;
       } catch {
         if (disposed || controller.signal.aborted) break;
       }
+      needsReconnectReconcile = true;
       await sleepWithSignal(backoffMs, controller.signal);
-      backoffMs = Math.min(MAX_RECONNECT_BACKOFF_MS, backoffMs * 2);
+      backoffMs = Math.min(maxReconnectBackoffMs, backoffMs * 2);
     }
   })();
 
@@ -795,146 +826,6 @@ export async function setupProjectsPlugin(
     } finally { snoozeCheckInFlight = false; }
   };
 
-  const reconcileStaleWorkingThreads = () =>
-    forEachOwnedProject(async (project) => {
-      let changedAny = false;
-      for (const thread of await store.listThreads(project.id)) {
-        if (controller.signal.aborted) return;
-        if (thread.status !== "working") continue;
-
-        let messages;
-        let sessionMissing = !thread.sessionID;
-        if (!sessionMissing) {
-          try {
-            messages = await ctx.session.context({ sessionID: thread.sessionID });
-          } catch (error) {
-            if (isSessionNotFoundError(error)) sessionMissing = true;
-            else continue;
-          }
-        }
-
-        if (sessionMissing) {
-          const updated = await store.mutateThread(thread.id, (current) =>
-            current.status !== "working"
-              ? undefined
-              : {
-                  ...current,
-                  status: "waiting_on_you",
-                  waitingReason: "Sesión no encontrada tras reinicio: escribe un mensaje para recuperar el hilo",
-                  subtitle: "Sesión ausente",
-                  rateLimitedUntil: undefined,
-                  pendingCompletion: undefined,
-                  updatedAt: nowMs(),
-                },
-          );
-          if (updated && updated.status !== "working") {
-            changedAny = true;
-            await clearCollisionsWithThread(project.id, [updated.id]);
-            await emitChange(project.id, "thread_reconciled", updated.id, updated);
-            await notifyCoordinator(
-              project,
-              updated,
-              "La sesión del hilo ya no existe y quedó a la espera de tu mensaje.",
-            );
-          }
-          continue;
-        }
-
-        if (!messages || messages.length === 0) continue;
-        const last = messages[messages.length - 1];
-        if (!last || last.type !== "idle") continue;
-
-        const outcome = readString(last, "outcome");
-        if (outcome === "failed" || outcome === "interrupted") {
-          const errorInfo = classifyProviderError(prop(last, "error"));
-          const reason =
-            outcome === "interrupted" || errorInfo.kind === "other"
-              ? "Hilo interrumpido tras reinicio del servidor"
-              : errorInfo.summary;
-          const lastError =
-            outcome === "interrupted" && errorInfo.kind === "other" ? reason : errorInfo.summary;
-          const updated = await store.mutateThread(thread.id, (current) =>
-            current.status !== "working"
-              ? undefined
-              : {
-                  ...current,
-                  status: "waiting_on_you",
-                  subtitle: "Interrumpido (reinicio)",
-                  waitingReason: reason,
-                  lastError,
-                  rateLimitedUntil: undefined,
-                  pendingCompletion: undefined,
-                  updatedAt: nowMs(),
-                },
-          );
-          if (updated && updated.status !== "working") {
-            changedAny = true;
-            await clearCollisionsWithThread(project.id, [updated.id]);
-            await emitChange(project.id, "thread_reconciled", updated.id, updated);
-            await notifyCoordinator(project, updated, reason);
-          }
-          continue;
-        }
-
-        let notifyAfterReconcile = false;
-        const updated = await store.mutateThread(thread.id, (current) => {
-          if (current.status !== "working") return undefined;
-          const pending = current.pendingCompletion;
-          notifyAfterReconcile = pending?.notifyCoordinator !== false;
-          const nextStatus: ThreadStatus = pending
-            ? pending.status
-            : current.prUrl
-              ? "ready_for_review"
-              : "idle";
-          const nextSubtitle = pending
-            ? pending.subtitle
-            : nextStatus === "ready_for_review"
-              ? "PR lista para revisar"
-              : "Turno terminado";
-          const nextSummary = pending?.summary ?? current.lastReportedSummary;
-          const nextPrUrl = pending?.prUrl ?? current.prUrl;
-          const nextPrNumber = pending?.prNumber ?? current.prNumber;
-          return {
-            ...current,
-            status: nextStatus,
-            subtitle: nextSubtitle,
-            ...(nextPrUrl !== undefined ? { prUrl: nextPrUrl } : {}),
-            ...(nextPrNumber !== undefined ? { prNumber: nextPrNumber } : {}),
-            ...(nextSummary !== undefined ? { lastReportedSummary: nextSummary } : {}),
-            waitingReason: undefined,
-            ...(nextStatus === "resolved"
-              ? { snoozedUntil: undefined, snoozeNote: undefined, collisions: undefined }
-              : {}),
-            rateLimitedUntil: undefined,
-            pendingCompletion: undefined,
-            updatedAt: nowMs(),
-          };
-        });
-        if (updated && updated.status !== "working") {
-          changedAny = true;
-          if (updated.status === "resolved") {
-            state.clearThreadTracking(updated.id);
-            notifier.clearThread(updated.id);
-          }
-          await clearCollisionsWithThread(project.id, [updated.id]);
-          await emitChange(project.id, "thread_reconciled", updated.id, updated);
-          if (updated.status === "ready_for_review" && notifyAfterReconcile) {
-            await notifyCoordinator(
-              project,
-              updated,
-              updated.subtitle,
-              updated.lastReportedSummary,
-              { deduplicate: true },
-            );
-          }
-        }
-      }
-      if (changedAny) {
-        await syncCoordinatorContext(project.id);
-        await drainProjectQueue(project.id);
-      }
-    });
-
   const scheduleInterval = (fn: () => Promise<void>, intervalMs: number): void => {
     const timer = setInterval(() => { trackBackground(fn()); }, intervalMs);
     timer.unref?.();
@@ -942,7 +833,7 @@ export async function setupProjectsPlugin(
   };
 
   trackBackground(autoResolveStaleIdleThreads());
-  trackBackground(reconcileStaleWorkingThreads());
+  trackBackground(reconcileRuntime.reconcileStaleWorkingThreads());
   trackBackground(wakeExpiredSnoozedThreads());
   scheduleInterval(autoResolveStaleIdleThreads, autoResolveIntervalMs);
   scheduleInterval(pollOpenProjectPrs, prWatcherIntervalMs);
@@ -950,12 +841,12 @@ export async function setupProjectsPlugin(
 
   return async () => {
     if (disposed) {
-      if (inFlightEvents.size > 0) await Promise.allSettled([...inFlightEvents]);
+      await eventQueue.drain(disposeEventTimeoutMs);
       return;
     }
     disposed = true;
     controller.abort();
-    if (inFlightEvents.size > 0) await Promise.allSettled([...inFlightEvents]);
+    await eventQueue.drain(disposeEventTimeoutMs);
     for (const dispose of disposables.reverse()) await dispose();
     if (backgroundTasks.size > 0) await Promise.allSettled([...backgroundTasks]);
     await notifier.dispose();

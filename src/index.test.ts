@@ -600,7 +600,11 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
       // Idle completions stay in cancellable memory until experimental.step (never sent via synthetic).
       assert.equal(alpha.synthetics.length, 0);
       assert.equal(beta.synthetics.length, 0);
-      const alphaStepMessages = await alpha.triggerStepHook("ses_coord_1");
+      let alphaStepMessages = await alpha.triggerStepHook("ses_coord_1");
+      while (alphaStepMessages.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        alphaStepMessages = await alpha.triggerStepHook("ses_coord_1");
+      }
       const betaStepMessages = await beta.triggerStepHook("ses_coord_1");
       assert.equal(alphaStepMessages.length, 1);
       assert.equal(betaStepMessages.length, 0);

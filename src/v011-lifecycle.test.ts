@@ -520,6 +520,8 @@ test("v0.11 lifecycle: archiveProject interrupts working threads, suspends autom
         sessionID: "",
         status: "queued",
         subtitle: "En cola",
+        // Blocked by a working thread, so the startup queue drain cannot launch it.
+        dependsOn: ["thr_work"],
         directory: dir,
       }),
     );

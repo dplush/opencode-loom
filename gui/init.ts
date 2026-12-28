@@ -698,7 +698,7 @@ export default plugin.defineWindow((ctx) => {
   });
   // Register modular dialogs, menus & slots
   registerProjectDialogsAndMenus(ctx, {
-    services: { Server, Sessions, Tabs, Layout, Dialog, Toast },
+    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Models },
     editors: { nameEditor, goalEditor, directoryEditor, instructionsEditor },
     changed,
     state,

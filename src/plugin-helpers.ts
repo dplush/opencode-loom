@@ -196,15 +196,16 @@ export async function maybeCreateIsolatedWorktree(
   repoDir: string,
   title: string,
   requestedBranch: string | undefined,
-): Promise<{ readonly worktreeDirectory?: string; readonly branch?: string }> {
+  reuseBranch = false,
+): Promise<{ readonly worktreeDirectory: string; readonly branch: string }> {
   const worktreeName = `${slugify(title)}-${crypto.randomBytes(2).toString("hex")}`;
   const worktreeBranch = requestedBranch ?? `thread/${worktreeName}`;
-  try {
-    return {
-      worktreeDirectory: await createGitWorktree(repoDir, worktreeName, worktreeBranch),
-      branch: worktreeBranch,
-    };
-  } catch {
-    return { worktreeDirectory: undefined, branch: undefined };
-  }
+  const worktreeDirectory = await createGitWorktree(
+    repoDir,
+    worktreeName,
+    worktreeBranch,
+    undefined,
+    reuseBranch,
+  );
+  return { worktreeDirectory, branch: worktreeBranch };
 }

@@ -18,14 +18,34 @@ import {
   readNumber,
   readString,
   readStringArray,
+  removeCleanGitWorktree,
   slugify,
 } from "./server-helpers.ts";
 import { buildActiveStep, extractTimelineAndTodos } from "./server-timeline.ts";
 import { isProjectPausedError, PROJECT_PAUSED_ERROR } from "./errors.ts";
-import type { PendingFormInfo, PendingPermissionInfo } from "./types.ts";
+import type { PendingFormInfo, PendingPermissionInfo, ThreadRecord } from "./types.ts";
 
 export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
   const { store, nowMs } = deps;
+  const threadLocks = new Map<string, Promise<void>>();
+  const withThreadLock = async <T>(threadID: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = threadLocks.get(threadID) ?? Promise.resolve();
+    let release: (() => void) | undefined;
+    const tail = previous.then(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    threadLocks.set(threadID, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      if (threadLocks.get(threadID) === tail) threadLocks.delete(threadID);
+      release?.();
+    }
+  };
   return {
     spawnThread: async (rawInput: unknown, context: ProjectsRpcContext<"spawnThread">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
@@ -349,9 +369,11 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
     cleanupThreads: async (rawInput: unknown, context: ProjectsRpcContext<"cleanupThreads">) => {
       const projectID = readString(rawInput, "projectID") ?? "";
       const rawMode = readString(rawInput, "mode");
+      const threadIDs = readStringArray(rawInput, "threadIDs");
       const result = await deps.cleanupThreads({
         projectID,
         statuses: readStringArray(rawInput, "statuses"),
+        ...(threadIDs !== undefined ? { threadIDs } : {}),
         mode: rawMode === "delete" ? "delete" : "resolve",
         olderThanHours: readNumber(rawInput, "olderThanHours"),
         removeSessions: readBool(rawInput, "removeSessions"),
@@ -462,57 +484,104 @@ export function createThreadRpcHandlers(deps: ProjectsRpcDeps) {
         return { thread: { ...latest } };
       }
 
-      const project = await store.getProject(thread.projectID);
-      const repoDir = project?.directory ?? thread.directory;
-      const worktreeName = `${slugify(thread.title)}-${crypto.randomBytes(2).toString("hex")}`;
-      const worktreeBranch = thread.branch?.trim() || `thread/${worktreeName}`;
-      let worktreeDirectory: string;
-      try {
-        worktreeDirectory = await createGitWorktree(repoDir, worktreeName, worktreeBranch);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        return context.error("invalid_input", `Failed to create git worktree: ${reason}`, {
-          reason: "worktree_create_failed",
-        });
-      }
+      return withThreadLock(thread.id, async () => {
+        const currentThread = await store.getThread(thread.id);
+        if (!currentThread) return context.error("not_found", "Thread not found", { threadID });
+        if (currentThread.worktreeDirectory) {
+          return { thread: { ...currentThread } };
+        }
+        const project = await store.getProject(currentThread.projectID);
+        const repoDir = project?.directory ?? currentThread.directory;
+        const worktreeName = `${slugify(currentThread.title)}-${crypto.randomBytes(2).toString("hex")}`;
+        const worktreeBranch = currentThread.branch?.trim() || `thread/${worktreeName}`;
+        let worktreeDirectory: string;
+        try {
+          worktreeDirectory = await createGitWorktree(repoDir, worktreeName, worktreeBranch);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return context.error("invalid_input", `Failed to create git worktree: ${reason}`, {
+            reason: "worktree_create_failed",
+          });
+        }
 
-      const updated = await store.mutateThread(thread.id, (current) => ({
-        ...current,
-        worktreeDirectory,
-        branch: worktreeBranch,
-        isolate: true,
-        collisions: undefined,
-        subtitle: "Aislado en worktree",
-        updatedAt: nowMs(),
-      }));
-      if (!updated) return context.error("not_found", "Thread not found", { threadID });
-
-      if (updated.sessionID) {
-        if (deps.session.move) {
+        if (currentThread.sessionID && deps.session.move) {
           try {
-            await deps.session.move({ sessionID: updated.sessionID, directory: worktreeDirectory });
-          } catch {
-            // Ignore if session move fails; worktreeDirectory is still persisted and thread notified.
+            await deps.session.move({
+              sessionID: currentThread.sessionID,
+              directory: worktreeDirectory,
+            });
+          } catch (error) {
+            await removeCleanGitWorktree(repoDir, worktreeDirectory);
+            const reason = error instanceof Error ? error.message : String(error);
+            return context.error("invalid_input", `Failed to move session to worktree: ${reason}`, {
+              reason: "worktree_move_failed",
+            });
           }
         }
-        if (project) await deps.syncWorkerContext(project, updated);
-        try {
-          await deps.session.synthetic({
-            sessionID: updated.sessionID,
-            description: "Worktree aislado",
-            text: `Este hilo se ha aislado en un nuevo git worktree para resolver una colisión de archivos:\n- Directorio: ${worktreeDirectory}\n- Rama: ${worktreeBranch}\nContinúa tus ediciones dentro de ese directorio.`,
-            delivery: "queue",
-            resume: false,
-          });
-        } catch {
-          // Ignore if session cannot receive synthetic notice.
-        }
-      }
 
-      await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
-      await deps.syncCoordinatorContext(updated.projectID);
-      await deps.emitChange(updated.projectID, "collision_resolved", updated.id, updated);
-      return { thread: { ...updated } };
+        let updated: ThreadRecord | undefined;
+        try {
+          updated = await store.mutateThread(currentThread.id, (current) => ({
+            ...current,
+            worktreeDirectory,
+            branch: worktreeBranch,
+            isolate: true,
+            collisions: undefined,
+            subtitle: "Aislado en worktree",
+            updatedAt: nowMs(),
+          }));
+        } catch (error) {
+          await removeCleanGitWorktree(repoDir, worktreeDirectory);
+          if (currentThread.sessionID && deps.session.move) {
+            try {
+              await deps.session.move({
+                sessionID: currentThread.sessionID,
+                directory: currentThread.directory,
+              });
+            } catch {
+              /* Best-effort rollback of the session location. */
+            }
+          }
+          const reason = error instanceof Error ? error.message : String(error);
+          return context.error("invalid_input", `Failed to persist worktree: ${reason}`, {
+            reason: "worktree_persist_failed",
+          });
+        }
+        if (!updated) {
+          await removeCleanGitWorktree(repoDir, worktreeDirectory);
+          if (currentThread.sessionID && deps.session.move) {
+            try {
+              await deps.session.move({
+                sessionID: currentThread.sessionID,
+                directory: currentThread.directory,
+              });
+            } catch {
+              /* Best-effort rollback of the session location. */
+            }
+          }
+          return context.error("not_found", "Thread not found", { threadID });
+        }
+
+        if (updated.sessionID) {
+          if (project) await deps.syncWorkerContext(project, updated);
+          try {
+            await deps.session.synthetic({
+              sessionID: updated.sessionID,
+              description: "Worktree aislado",
+              text: `Este hilo se ha aislado en un nuevo git worktree para resolver una colisión de archivos:\n- Directorio: ${worktreeDirectory}\n- Rama: ${worktreeBranch}\nContinúa tus ediciones dentro de ese directorio.`,
+              delivery: "queue",
+              resume: false,
+            });
+          } catch {
+            // Ignore if session cannot receive synthetic notice.
+          }
+        }
+
+        await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
+        await deps.syncCoordinatorContext(updated.projectID);
+        await deps.emitChange(updated.projectID, "collision_resolved", updated.id, updated);
+        return { thread: { ...updated } };
+      });
     },
   };
 }

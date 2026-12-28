@@ -539,12 +539,22 @@ async function cleanupInactiveThreads(context: TuiContext, rpc: ProjectsClient):
     olderThanHours: 24,
   });
   const affected = isRecord(result) ? readNumber(result, "affected") ?? 0 : 0;
+  const preserved =
+    isRecord(result) && Array.isArray(result.preservedThreadIDs) ? result.preservedThreadIDs.length : 0;
+  const preservedNote =
+    preserved > 0 ? ` ${preserved} conservado(s) por cambios sin guardar en su worktree.` : "";
   if (affected === 0) {
-    notify(context, `No había hilos inactivos que limpiar en «${project.name}».`, "info");
+    notify(
+      context,
+      preserved > 0
+        ? `No se eliminó ningún hilo en «${project.name}».${preservedNote}`
+        : `No había hilos inactivos que limpiar en «${project.name}».`,
+      "info",
+    );
     return;
   }
   const pastParticiple = mode === "delete" ? "eliminado(s)" : "resuelto(s)";
-  notify(context, `${affected} hilo(s) ${pastParticiple} en «${project.name}».`, "success");
+  notify(context, `${affected} hilo(s) ${pastParticiple} en «${project.name}».${preservedNote}`, "success");
 }
 
 async function createProjectQuick(context: TuiContext, rpc: ProjectsClient): Promise<void> {
@@ -606,7 +616,14 @@ async function refreshPrStatus(context: TuiContext, rpc: ProjectsClient): Promis
   }
 
   const entries = await Promise.all(
-    projects.map(async (project) => ({ project, snapshot: await loadSnapshot(rpc, project.id) })),
+    projects.map(async (project) => {
+      try {
+        await rpc.refreshPrStatus({ projectID: project.id });
+      } catch {
+        // Best-effort refresh: still show the cached snapshot for this project.
+      }
+      return { project, snapshot: await loadSnapshot(rpc, project.id) };
+    }),
   );
 
   const prEntries: PrEntry[] = [];

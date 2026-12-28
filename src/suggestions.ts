@@ -121,7 +121,11 @@ function applySingleRecommendation(project: ProjectRecord, rec: SetupRecommendat
   const value = rec.value.trim();
   switch (rec.kind) {
     case "verifyCommand":
-      return { ...project, verifyCommand: value || undefined };
+      return {
+        ...project,
+        verifyCommand: value || undefined,
+        verifyCommandPendingConfirmation: undefined,
+      };
     case "threadStartMode":
       return isThreadStartMode(value) ? { ...project, threadStartMode: value } : project;
     case "maxConcurrentThreads": {
@@ -171,6 +175,7 @@ export function applySetupRecommendationsToProject(
   enabledIndices?: readonly number[],
 ): ProjectRecord {
   const selected = selectEnabledRecommendationIndices(recommendations, enabledIndices);
+  if (selected.length === 0) return project;
   let next = project;
   for (const index of selected) {
     const rec = recommendations[index];

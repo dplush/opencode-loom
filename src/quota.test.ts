@@ -9,6 +9,7 @@ import {
   formatBalance,
   formatLeft,
   formatSpan,
+  goProvider,
   ringWindows,
   windowTitle,
   type QuotaProviderView,
@@ -194,6 +195,15 @@ test("[quota] el anillo de fuera es el corto y el de dentro el semanal del plan"
   const claude = provider([weekly, window(), fable]);
   assert.deepEqual(ringWindows(claude).map((item) => item.id), ["5h", "7d"]);
   assert.deepEqual(claude.windows.map((item) => windowTitle(claude, item)), ["Semanal", "5 horas", "Fable · Semanal"]);
+});
+
+test("[quota] OpenCode Go enseña por dentro el más justo entre semana y mes", () => {
+  const meter = (percent: number) => ({ percent, resetsAt: NOW + HOUR });
+  const byMonth = goProvider(meter(10), meter(20), meter(80), NOW);
+  assert.deepEqual(ringWindows(byMonth).map((item) => item.id), ["5h", "monthly"]);
+  const byWeek = goProvider(meter(10), meter(60), meter(30), NOW);
+  assert.deepEqual(ringWindows(byWeek).map((item) => item.id), ["5h", "weekly"]);
+  assert.deepEqual(byWeek.windows.map((item) => windowTitle(byWeek, item)), ["5 horas", "Semanal", "Mensual"]);
 });
 
 test("[quota] los textos no redondean a favor", () => {

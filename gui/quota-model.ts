@@ -70,6 +70,42 @@ export function ringWindows(provider: QuotaProviderView): QuotaWindowView[] {
   return [short, long].filter((window): window is QuotaWindowView => window !== undefined);
 }
 
+export interface GoMeter {
+  readonly percent: number;
+  readonly resetsAt: number;
+}
+
+/** The OpenCode Go allowance, which the host reads with the user's own OpenCode sign-in. */
+export function goProvider(
+  rolling: GoMeter,
+  weekly: GoMeter,
+  monthly: GoMeter,
+  fetchedAt: number,
+): QuotaProviderView {
+  const window = (id: string, minutes: number, meter: GoMeter): QuotaWindowView => ({
+    id,
+    label: id,
+    minutes,
+    usedPct: meter.percent,
+    resetsAt: meter.resetsAt,
+  });
+  const week = window("weekly", 10_080, weekly);
+  const month = window("monthly", 43_200, monthly);
+  return {
+    id: "opencode-go",
+    name: "OpenCode Go",
+    available: true,
+    official: true,
+    stale: false,
+    fetchedAt,
+    balanceAmount: null,
+    balanceCurrency: null,
+    errorCode: null,
+    // The inner ring shows the first long window, so the tighter of the two goes first.
+    windows: [window("5h", 300, rolling), ...(monthly.percent > weekly.percent ? [month, week] : [week, month])],
+  };
+}
+
 export function balanceLevel(amount: number): QuotaLevel {
   if (amount < 0.5) return "danger";
   return amount < 2 ? "warn" : "ok";

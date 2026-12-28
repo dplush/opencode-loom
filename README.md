@@ -94,7 +94,7 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 
 Loom can show what is left of each AI subscription in the title bar: two rings per provider (the short window outside, the weekly one inside) that turn red when the current pace runs out before the reset. Clicking them opens the **Cuotas** panel.
 
-It is off by default, and Loom never reads a credential itself. To turn it on, create `~/.config/opencode/loom-quota.json` with a command that prints the quotas. The program needs an absolute path and runs without a shell, at most every 10 minutes:
+An **OpenCode Go** plan shows on its own once you are signed in to OpenCode (**Ajustes** → **Proveedores** → **OpenCode**). The other subscriptions are off by default, and Loom never reads a credential itself. To turn them on, create `~/.config/opencode/loom-quota.json` with a command that prints the quotas. The program needs an absolute path and runs without a shell, at most every 10 minutes:
 
 ```json
 { "command": ["/absolute/path/to/loom-meter", "snapshot", "--json"] }

@@ -2,6 +2,11 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.14.1] - 2026-12-28
+
+### Added
+- **OpenCode Go in the quota meter:** its 5-hour, weekly and monthly limits, read through the host's own OpenCode sign-in, so it needs no configuration and Loom sees no key.
+
 ## [0.14.0] - 2026-12-28
 
 ### Added

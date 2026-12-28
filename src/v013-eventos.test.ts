@@ -681,6 +681,7 @@ test("[v013][reconnect] las reconciliaciones no se solapan", async () => {
     const harness = createHarness(dir);
     harness.sessions.set("ses_w", makeSessionInfo("ses_w", dir));
     const gate = createDeferred<void>();
+    const entered = createDeferred<void>();
     let activeContextCalls = 0;
     let maxActiveContextCalls = 0;
     let totalContextCalls = 0;
@@ -689,6 +690,7 @@ test("[v013][reconnect] las reconciliaciones no se solapan", async () => {
       if (totalContextCalls === 1) return [];
       activeContextCalls += 1;
       maxActiveContextCalls = Math.max(maxActiveContextCalls, activeContextCalls);
+      entered.resolve(undefined);
       await gate.promise;
       activeContextCalls -= 1;
       return [];
@@ -701,6 +703,8 @@ test("[v013][reconnect] las reconciliaciones no se solapan", async () => {
       await settleTicks();
       harness.disconnectEvents();
       await withTimeout(harness.waitForSubscriptionCount(3), 500, "second reconnect");
+      await settleTicks();
+      await withTimeout(entered.promise, 5000, "first reconcile pass");
       await settleTicks();
       assert.equal(maxActiveContextCalls, 1, "reconcile passes must never overlap");
       gate.resolve(undefined);

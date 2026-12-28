@@ -243,10 +243,10 @@ test("v0.12 I4: un lock huérfano (pid muerto o antiguo) se rompe y se libera al
     await release();
     await assert.rejects(fs.access(lockPath));
 
-    // Live pid but older than the TTL → stale.
+    // Lock de otro host más antiguo que el TTL → caducado (su PID no se puede comprobar aquí).
     await fs.writeFile(
       lockPath,
-      JSON.stringify({ pid: process.pid, createdAt: Date.now() - 60_000 }),
+      JSON.stringify({ pid: process.pid, createdAt: Date.now() - 60_000, host: "otro-equipo" }),
       "utf8",
     );
     const release2 = await acquireFileLock(filePath);

@@ -4,7 +4,7 @@ import type { CrossProjectService } from "./cross-project.ts";
 import { parseModelRef, readString } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import type { SuggestionRuntime } from "./suggestions-runtime.ts";
-import type { CleanupThreadsParams, SpawnThreadParams } from "./tools.ts";
+import type { CleanupThreadsParams, CleanupThreadsResult, SpawnThreadParams } from "./tools.ts";
 import type { ProjectsRpc } from "./rpc.ts";
 import type {
   ContextItem,
@@ -49,7 +49,7 @@ export interface ProjectsRpcDeps {
   ) => Promise<ThreadRecord | undefined>;
   readonly cleanupThreads: (
     input: CleanupThreadsParams,
-  ) => Promise<{ affected: number; threadIDs: string[] } | undefined>;
+  ) => Promise<CleanupThreadsResult | undefined>;
   readonly snoozeThread: (input: {
     threadID: string;
     durationMinutes: number;

@@ -14,6 +14,74 @@ import type { ThreadRuntimeState } from "./thread-runtime.ts";
 import type { ProjectRecord, ThreadRecord, ThreadStatus, TokenCostSummary } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
 
+export interface SessionEvent {
+  readonly type: string;
+  readonly sessionID?: string;
+}
+
+export interface SessionEventQueue {
+  readonly dispatch: (event: SessionEvent) => Promise<void>;
+  readonly drain: (timeoutMs: number) => Promise<void>;
+  readonly pendingCount: () => number;
+  readonly pendingSessionCount: () => number;
+}
+
+export function createSessionEventQueue(options: {
+  readonly run: (event: SessionEvent) => Promise<void>;
+  readonly sessionIDFor: (event: SessionEvent) => string | undefined;
+  readonly isStopped: () => boolean;
+}): SessionEventQueue {
+  const ANONYMOUS_KEY = "\u0000anonymous";
+  const tails = new Map<string, Promise<void>>();
+  const inFlight = new Set<Promise<void>>();
+
+  const dispatch = (event: SessionEvent): Promise<void> => {
+    if (options.isStopped()) return Promise.resolve();
+    const key = options.sessionIDFor(event) ?? ANONYMOUS_KEY;
+    const previous = tails.get(key) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      if (options.isStopped()) return;
+      try {
+        await options.run(event);
+      } catch {
+        /* Isolate per-event errors so the session queue keeps draining. */
+      }
+    });
+    tails.set(key, task);
+    inFlight.add(task);
+    void task.finally(() => {
+      inFlight.delete(task);
+      if (tails.get(key) === task) tails.delete(key);
+    });
+    return task;
+  };
+
+  const drain = async (timeoutMs: number): Promise<void> => {
+    const pending = [...inFlight];
+    if (pending.length === 0) return;
+    const effectiveTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(0, Math.floor(timeoutMs)) : 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(pending).then(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, effectiveTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  return {
+    dispatch,
+    drain,
+    pendingCount: () => inFlight.size,
+    pendingSessionCount: () => tails.size,
+  };
+}
+
 export interface EventHandlerDeps {
   readonly ctx: ProjectsPluginContext;
   readonly store: ProjectStore;
@@ -66,6 +134,14 @@ function summarizeContextUsage(
 export function createEventHandler(deps: EventHandlerDeps) {
   const { ctx, store, nowMs, state } = deps;
   const verifyInFlight = new Set<string>();
+  const turnTokenByThread = new Map<string, number>();
+  const settledTurnByThread = new Map<string, { readonly token: number; readonly eventType: string }>();
+  let nextTurnToken = 1;
+  const beginTurn = (threadID: string): void => {
+    turnTokenByThread.set(threadID, nextTurnToken);
+    nextTurnToken += 1;
+    settledTurnByThread.delete(threadID);
+  };
 
   return async (event: { readonly type: string }): Promise<void> => {
     const sessionID = extractSessionID(event);
@@ -78,6 +154,9 @@ export function createEventHandler(deps: EventHandlerDeps) {
     if (!found || found.status === "resolved") return;
 
     if (event.type === "session.execution.started") {
+      const project = await store.getProject(found.projectID);
+      if (project?.paused === true) return;
+      beginTurn(found.id);
       const now = nowMs();
       state.markTurnStarted(found.id, now);
       const updated = await store.mutateThread(found.id, (current) =>
@@ -110,6 +189,8 @@ export function createEventHandler(deps: EventHandlerDeps) {
     }
 
     if (event.type === "permission.replied" || event.type === "form.replied" || event.type === "form.cancelled") {
+      const project = await store.getProject(found.projectID);
+      if (project?.paused === true) return;
       const now = nowMs();
       const updated = await store.mutateThread(found.id, (current) =>
         current.status !== "waiting_on_you"
@@ -117,6 +198,7 @@ export function createEventHandler(deps: EventHandlerDeps) {
           : { ...current, status: "working", waitingReason: undefined, subtitle: "Continuando trabajo", updatedAt: now },
       );
       if (updated) {
+        beginTurn(updated.id);
         state.markTurnStarted(updated.id, now);
         await deps.emitChange(updated.projectID, "thread_resumed", updated.id, updated);
       }
@@ -227,6 +309,15 @@ export function createEventHandler(deps: EventHandlerDeps) {
     }
 
     if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
+      const turnToken = turnTokenByThread.get(found.id) ?? 0;
+      const settledTurn = settledTurnByThread.get(found.id);
+      if (
+        settledTurn !== undefined &&
+        settledTurn.token === turnToken &&
+        settledTurn.eventType !== event.type
+      ) {
+        return;
+      }
       if (verifyInFlight.has(found.id)) return;
       const freshBeforeVerify = await store.getThread(found.id);
       if (!freshBeforeVerify || freshBeforeVerify.status !== "working") return;
@@ -280,6 +371,7 @@ export function createEventHandler(deps: EventHandlerDeps) {
               );
               if (!retried) return;
               recordedAttempts = retried.verifyAttempts ?? attempts + 1;
+              settledTurnByThread.set(freshBeforeVerify.id, { token: turnToken, eventType: event.type });
               state.markTurnStarted(retried.id, now);
               await deps.emitChange(project.id, "thread_verify_failed", retried.id, retried);
               const retryText = `El comando de verificación \`${verifyCommand}\` falló (intento ${attempts + 1}/2). Corrige los errores antes de finalizar:\n\n\`\`\`\n${result.output}\n\`\`\``;

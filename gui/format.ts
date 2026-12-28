@@ -347,22 +347,3 @@ export function renderEmptyState(opts: {
       : []),
   ]);
 }
-
-export function resolveTargetPath(target: string, baseDir: string): string {
-  const trimmed = target.trim();
-  if (!trimmed) return "";
-  if (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("/") ||
-    (trimmed.length >= 2 && trimmed[1] === ":") ||
-    trimmed.startsWith("\\\\")
-  ) {
-    return trimmed;
-  }
-  const cleanBase = baseDir.replace(/[\\/]+$/, "");
-  if (!cleanBase) return trimmed;
-  const sep = cleanBase.includes("\\") ? "\\" : "/";
-  const cleanTarget = trimmed.replace(/^[.\\/]+/, "");
-  return `${cleanBase}${sep}${cleanTarget}`;
-}

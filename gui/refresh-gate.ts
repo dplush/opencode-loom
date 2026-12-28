@@ -26,34 +26,11 @@ export interface RefreshGate {
 
 function mergeRequest(previous: RefreshRequest | null, next: RefreshRequest): RefreshRequest {
   const sessionId = next.sessionId ?? previous?.sessionId;
-  const retryAttempt = next.retryAttempt;
+  const retryAttempt = next.retryAttempt ?? previous?.retryAttempt;
   return {
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(retryAttempt !== undefined ? { retryAttempt } : {}),
   };
-}
-
-export interface RefreshCompletionDecision {
-  readonly loading: boolean;
-  readonly flushDeferred: boolean;
-  readonly startNextRun: RefreshRun | null;
-  readonly cancelRetry: boolean;
-}
-
-export function decideRefreshCompletion(
-  nextRun: RefreshRun | null,
-  scheduledTransientRetry: boolean,
-): RefreshCompletionDecision {
-  return {
-    loading: nextRun !== null,
-    flushDeferred: !scheduledTransientRetry,
-    startNextRun: nextRun,
-    cancelRetry: scheduledTransientRetry && nextRun !== null,
-  };
-}
-
-export function shouldRefreshMissionControlOnPatch(missionControlLoaded: boolean): boolean {
-  return missionControlLoaded;
 }
 
 export function createRefreshGate(): RefreshGate {
@@ -115,6 +92,32 @@ const FULL_REFRESH_REASONS = new Set<string>([
   "thread_moved_in",
   "thread_moved_out",
 ]);
+
+export interface LatestRequestGuard {
+  begin(key: string): number;
+  isLatest(key: string, token: number): boolean;
+  forget(key: string): void;
+}
+
+// Tracks the newest in-flight request per key so slower older responses can be
+// discarded instead of overwriting fresher data.
+export function createLatestRequestGuard(): LatestRequestGuard {
+  const latest = new Map<string, number>();
+  let sequence = 0;
+  return {
+    begin(key: string): number {
+      sequence += 1;
+      latest.set(key, sequence);
+      return sequence;
+    },
+    isLatest(key: string, token: number): boolean {
+      return latest.get(key) === token;
+    },
+    forget(key: string): void {
+      latest.delete(key);
+    },
+  };
+}
 
 export function refreshPlanForEvents(
   reasons: string[],

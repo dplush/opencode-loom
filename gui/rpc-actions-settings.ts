@@ -2,7 +2,11 @@ import type { RpcBridgeActionContext } from "./rpc-bridge";
 import { emptyAutomationsState } from "./format";
 import { instructionsLimitError } from "./input-limits";
 import { normalizeNotificationSetting } from "./notifications";
-import { unwrapRpc } from "./parsers-common";
+import { getBool, unwrapRpc } from "./parsers-common";
+import {
+  buildVerifyCommandDialogBody,
+  readSavedVerifyCommand,
+} from "./settings-verify-state";
 import { parseAutomationsPayload, parseWorkspaceOverview } from "./parsers-projects";
 import type {
   CrossProjectApprovalDecision,
@@ -34,7 +38,6 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   void Toast;
   void callbacks;
   const pendingSettingFields = new Set<string>();
-  const confirmingVerifyProjects = new Set<string>();
   let restartingCoordinator = false;
 
   function syncSettingsFieldsFromProject(project: ProjectRecord): void {
@@ -220,6 +223,12 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         });
         if (!res.ok) {
           reportRpcFailure(res, "No se pudo eliminar la automatización");
+          return;
+        }
+        const deleted = getBool(unwrapRpc(res.json), "deleted") === true;
+        if (!deleted) {
+          toastError("No se pudo eliminar la automatización");
+          loadAutomations(projectID, true);
           return;
         }
         toastOk("Automatización eliminada");
@@ -452,6 +461,8 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     };
     const allowCrossProjectMessaging = state.settingsCrossProject;
     const allowExternalAccess = state.settingsExternalAccess;
+    const allowExternalAccessChanged = allowExternalAccess !== Boolean(snap.project.allowExternalAccess);
+    const previousVerifyCommand = readSavedVerifyCommand(snap.project);
     const threadStartMode = state.settingsThreadStartMode;
     const maxConcurrentThreads = Math.floor(parsedMax);
     const verifyCommand = editors.settingsVerifyCommandEditor.Text().trim();
@@ -468,8 +479,9 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
-          modelTiers, allowCrossProjectMessaging, allowExternalAccess, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
+          modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
           autoContinueAfterLimit, notifications, threadStartMode, icon, color,
+          ...(allowExternalAccessChanged ? { allowExternalAccess } : {}),
         });
         if (!res.ok) {
           reportRpcFailure(res, "No se pudieron guardar los ajustes");
@@ -482,6 +494,34 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         }
         syncSettingsFieldsFromProject(savedSnap.project);
         toastOk("Ajustes del proyecto guardados");
+        const savedVerifyCommand = readSavedVerifyCommand(savedSnap.project);
+        if (savedVerifyCommand.length > 0 && savedVerifyCommand !== previousVerifyCommand) {
+          Dialog.Close();
+          const confirmed = await Dialog.ConfirmAsync({
+            title: "Confirmar comando de verificación",
+            body: buildVerifyCommandDialogBody(savedVerifyCommand),
+            confirmLabel: "Confirmar comando",
+            cancelLabel: "Dejar pendiente",
+          });
+          if (confirmed) {
+            const confirmRes = await Server.RpcAsync<unknown>("projects", "confirmVerifyCommand", {
+              projectID,
+              verifyCommand: savedVerifyCommand,
+            });
+            if (!confirmRes.ok) {
+              reportRpcFailure(confirmRes, "No se pudo confirmar el comando de verificación");
+            } else if (!storeSnapshotFromJson(confirmRes.json)) {
+              toastError("No se pudo recargar el proyecto tras confirmar el comando");
+            } else {
+              toastOk("Comando de verificación confirmado");
+            }
+          } else {
+            Toast.Info(
+              "Comando de verificación pendiente",
+              "Puedes confirmarlo desde Ajustes cuando quieras.",
+            );
+          }
+        }
         Dialog.Close();
         refreshAll(Sessions.Routed()?.id);
       } finally {
@@ -621,34 +661,6 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     });
   }
 
-  function handleConfirmVerifyCommand(projectID: string): void {
-    if (!projectID || confirmingVerifyProjects.has(projectID)) return;
-    confirmingVerifyProjects.add(projectID);
-    signals.changed();
-    task.spawn(async () => {
-      try {
-        const res = await Server.RpcAsync<unknown>("projects", "confirmVerifyCommand", {
-          projectID,
-        });
-        if (!res.ok) {
-          reportRpcFailure(res, "No se pudo confirmar el comando de verificación");
-          return;
-        }
-        const nextSnap = storeSnapshotFromJson(res.json);
-        if (!nextSnap) {
-          toastError("No se pudo recargar el proyecto tras confirmar el comando");
-          return;
-        }
-        syncSettingsFieldsFromProject(nextSnap.project);
-        toastOk("Comando de verificación confirmado");
-        refreshAll();
-      } finally {
-        confirmingVerifyProjects.delete(projectID);
-        signals.all();
-      }
-    });
-  }
-
   return {
     loadAutomations,
     handleCreateAutomation,
@@ -666,7 +678,5 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     handleDecideCrossProjectApproval,
     loadWorkspaceOverview,
     applyProjectSettingPatch,
-    isConfirmingVerifyCommand: (projectID: string) => confirmingVerifyProjects.has(projectID),
-    handleConfirmVerifyCommand,
   };
 }

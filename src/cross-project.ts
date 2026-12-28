@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
-import { redactSensitiveText, type CrossProjectLoopGuard } from "./security.ts";
+import { quoteWorkerData, redactSensitiveText, type CrossProjectLoopGuard } from "./security.ts";
 import { makeId } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import type {
@@ -171,9 +171,19 @@ export function parseCrossProjectManageAction(
 }
 
 export function isCrossProjectPairAllowed(source: ProjectRecord, target: ProjectRecord): boolean {
-  const sourceList = source.crossProjectAllowList ?? [];
-  const targetList = target.crossProjectAllowList ?? [];
-  return sourceList.includes(target.id) || targetList.includes(source.id);
+  // Message allowlists live only on the origin project: A -> B is allowed only
+  // when A's list names B. Old data stored the pair on both sides and still works.
+  return (source.crossProjectAllowList ?? []).includes(target.id);
+}
+
+export function isCrossProjectReadAllowed(source: ProjectRecord, target: ProjectRecord): boolean {
+  if (target.allowExternalAccess === true) return true;
+  return (target.crossProjectReadAllowList ?? []).includes(source.id);
+}
+
+export function isCrossProjectManageAllowed(source: ProjectRecord, target: ProjectRecord): boolean {
+  if (target.allowExternalAccess === true) return true;
+  return (target.crossProjectManageAllowList ?? []).includes(source.id);
 }
 
 export function findProjectByReference(
@@ -348,17 +358,22 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
       if (list.includes(targetID)) return undefined;
       return { ...current, crossProjectAllowList: [...list, targetID], updatedAt: now };
     });
-    await store.mutateProject(targetID, (current) => {
-      const list = current.crossProjectAllowList ?? [];
-      if (list.includes(sourceID)) return undefined;
-      return { ...current, crossProjectAllowList: [...list, sourceID], updatedAt: now };
-    });
   }
 
-  async function enableExternalAccess(projectID: string, now: number): Promise<void> {
-    await store.mutateProject(projectID, (current) => {
-      if (current.allowExternalAccess === true) return undefined;
-      return { ...current, allowExternalAccess: true, updatedAt: now };
+  async function addOriginPermission(
+    targetID: string,
+    sourceID: string,
+    kind: "read" | "manage",
+    now: number,
+  ): Promise<void> {
+    await store.mutateProject(targetID, (current) => {
+      const list = (kind === "read"
+        ? current.crossProjectReadAllowList
+        : current.crossProjectManageAllowList) ?? [];
+      if (list.includes(sourceID)) return undefined;
+      return kind === "read"
+        ? { ...current, crossProjectReadAllowList: [...list, sourceID], updatedAt: now }
+        : { ...current, crossProjectManageAllowList: [...list, sourceID], updatedAt: now };
     });
   }
 
@@ -375,7 +390,7 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
       await session.synthetic({
         sessionID: recipient.coordinatorSessionID,
         description: redact(description),
-        text: safeText,
+        text: quoteWorkerData(safeText),
         metadata: { source: "opencode-projects", kind, ...metadata },
         delivery: "queue",
         resume: true,
@@ -406,7 +421,7 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
         text: [
           `⇄ Cross-project message from "${safeSourceName}" (${source.id}):`,
           "",
-          safeMessage,
+          quoteWorkerData(safeMessage),
         ].join("\n"),
         metadata: {
           source: "opencode-projects",
@@ -581,8 +596,10 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
     if (decision === "always") {
       if (currentApproval.kind === "message") {
         await addPairToAllowLists(source.id, target.id, now);
+      } else if (currentApproval.kind === "read") {
+        await addOriginPermission(target.id, source.id, "read", now);
       } else {
-        await enableExternalAccess(target.id, now);
+        await addOriginPermission(target.id, source.id, "manage", now);
       }
     }
 
@@ -765,7 +782,7 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
     readonly target: ProjectRecord;
   }): Promise<CrossProjectRequestOutcome> {
     const { source, target } = input;
-    if (target.allowExternalAccess === true) {
+    if (isCrossProjectReadAllowed(source, target)) {
       const summary = await readSummary(target);
       return { status: "sent", content: JSON.stringify(summary, null, 2) };
     }
@@ -794,7 +811,7 @@ export function createCrossProjectService(deps: CrossProjectServiceDeps): CrossP
         content: `Thread ${input.threadID} not found in project "${redact(target.name)}".`,
       };
     }
-    if (target.allowExternalAccess === true) {
+    if (isCrossProjectManageAllowed(source, target)) {
       const managed = await applyManage(target, thread.id, input.action, newTitle);
       if (!managed) {
         return {

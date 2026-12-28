@@ -1162,7 +1162,7 @@ test("6. listAutomations / createAutomation / deleteAutomation en modo activo, e
         projectID: "proj_a",
         automationID: "auto_1",
       });
-      assert.deepEqual(delRes, { deleted: false });
+      assert.equal(Reflect.get(Object(delRes), "type"), "unavailable");
     } finally {
       unsupportedHarness.closeEvents();
       await disposeUnsupported();
@@ -1187,7 +1187,7 @@ test("6. listAutomations / createAutomation / deleteAutomation en modo activo, e
         projectID: "proj_a",
         automationID: "auto_1",
       });
-      assert.deepEqual(delErr, { deleted: false });
+      assert.equal(Reflect.get(Object(delErr), "type"), "unavailable");
     } finally {
       errorHarness.closeEvents();
       await disposeError();

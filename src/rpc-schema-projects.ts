@@ -87,6 +87,7 @@ export const projectMethodSchemas = defineSchema({
         },
         allowCrossProjectMessaging: { type: "boolean" },
         allowExternalAccess: { type: "boolean" },
+        revokeCrossProjectPermissions: { type: "boolean" },
         maxConcurrentThreads: { type: "number" },
         verifyCommand: { type: "string" },
         verifyTimeoutMs: { type: "number" },
@@ -145,6 +146,7 @@ export const projectMethodSchemas = defineSchema({
       type: "object",
       properties: {
         projectID: { type: "string" },
+        verifyCommand: { type: "string" },
       },
       required: ["projectID"],
       additionalProperties: false,
@@ -162,6 +164,12 @@ export const projectMethodSchemas = defineSchema({
         type: "object",
         properties: { projectID: { type: "string" } },
         required: ["projectID"],
+        additionalProperties: false,
+      },
+      invalid_input: {
+        type: "object",
+        properties: { reason: { type: "string" } },
+        required: ["reason"],
         additionalProperties: false,
       },
     },

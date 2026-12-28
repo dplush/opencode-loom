@@ -1775,7 +1775,7 @@ test("[v012][cross] decideApproval cubre missing_message, invalid_manage_request
     assert.equal(deliveredNotice.sessionID, "ses_coord_dst");
     assert.equal(prop(deliveredNotice.metadata, "fromSessionID"), "ses_initiator");
 
-    // Manage approval with decision "once" does not enable external access; "always" does.
+    // Manage approval with decision "once" does not save a permission; "always" saves per-origin manage permission.
     const execSource = (await store.getProject("proj_src")) ?? source;
     const manageOnce = await harness.service.requestManage({
       source: execSource,
@@ -1807,7 +1807,9 @@ test("[v012][cross] decideApproval cubre missing_message, invalid_manage_request
     if (manageAlways.status !== "pending") return;
     const alwaysResult = await harness.service.decideApproval(manageAlways.approvalID, "always");
     assert.equal(alwaysResult.delivered, true);
-    assert.equal((await store.getProject("proj_dst"))?.allowExternalAccess, true);
+    const dstAfterManageAlways = await store.getProject("proj_dst");
+    assert.notEqual(dstAfterManageAlways?.allowExternalAccess, true);
+    assert.deepEqual(dstAfterManageAlways?.crossProjectManageAllowList, ["proj_src"]);
     assert.ok(harness.events.some((item) => item.reason === "cross_project_external_access"));
     assert.equal((await store.getThread("thr_x"))?.status, "idle");
   });
@@ -2456,9 +2458,11 @@ test("[v012][security] normalizeForCompare no permite escapes por mayúsculas en
     await fs.writeFile(path.join(lower, "secret.txt"), "secret\n", "utf8");
     const candidate = path.join(lower, "secret.txt");
     const result = await resolveSafeArtifactPath(upper, candidate);
-    if (process.platform === "win32") {
-      // On Windows both paths resolve case-insensitively; on a case-sensitive filesystem the
-      // lowercase path escapes the uppercase base and must be rejected before realpath.
+    const upperStat = await fs.stat(upper);
+    const lowerStat = await fs.stat(lower);
+    const sameDirOnDisk = upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino;
+    if (process.platform === "win32" || sameDirOnDisk) {
+      // On a case-insensitive filesystem both spellings point to the same directory.
       assert.ok("resolvedPath" in result);
     } else {
       assert.ok("error" in result, "case-different sibling directory must not be treated as inside base");

@@ -20,7 +20,7 @@
 - **Strict JSON RPC & resilient Rune bridge (v0.8):** recursive strict-JSON sanitization (`src/rpc-sanitize.ts`) prevents HTTP 500 `Expected JSON value` errors, `ProjectStore` adds an O(1) NTFS-backed cache with startup stale-thread reconciliation, and `gui/rpc-bridge.ts` handles revoked `server-rpc` permissions with transient reload retries and an **Abrir Ajustes** CTA.
 - **Claude Desktop Projects visual parity (v0.8):** colored sidebar icons with a blue dot, collapsed single-line `Artefactos >`, `Sin actividad · N` group, purple merged PR badges, collapsed `Resuelto · N >` pinned at the bottom, and `resolved` threads excluded from Coordinator `<context>`.
 - **Faster Hilos panel & project identity (v0.9):** filter threads (`Todos / Esperando / Trabajando / Con PR / Colisiones`) and sort them (`Recientes / Prioridad / Más antiguos`), hover-revealed quick actions (`revealOnHover`), per-project icon & color rendered across sidebar/header/home, actionable **pending form cards** (`pendingForms` + `replyForm`), a `home.main` projects grid on OpenCode Desktop's home screen, and a `ui.chart` token usage breakdown in Settings.
-- **Incremental updates & coalesced writes (v0.9):** `rpc.projects.updated` now carries a sanitized incremental `thread` patch that the Rune GUI applies in place without refetching the project; `ProjectStore.mutateThreadSoft` updates the O(1) cache/index immediately while coalescing NTFS-friendly disk writes until `flush()` (a durable mutation flushes pending soft edits first, so nothing is lost); Coordinator report notifications are batched through `ThreadNotificationBatcher` within `notificationBatchWindowMs` (2500ms in production) while `waiting_on_you` and urgent errors bypass the batch immediately.
+- **Incremental updates & coalesced writes (v0.9):** `rpc.projects.updated` now carries a sanitized incremental `thread` patch that the Rune GUI applies in place without refetching the project; `ProjectStore.mutateThreadSoft` updates the O(1) cache/index immediately while coalescing NTFS-friendly disk writes until `flush()` (a durable mutation flushes pending soft edits first, so nothing is lost); Coordinator report notifications are batched through `ThreadNotificationBatcher` within `notificationBatchWindowMs` (12000ms in production) while `waiting_on_you` and urgent errors bypass the batch immediately.
 - **Session to project in one click:** the session menu includes **Convertir/Mover a proyecto** to adopt an existing session as a Coordinator or thread.
 - **Terminal companion (`./tui`):** a lightweight OpenCode TUI plugin that adds **OpenCode Loom** commands to the command palette to browse projects and active threads, open Mission Control, export a handoff, clean up idle threads, create projects, and refresh PR status without leaving the terminal.
 - **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**, with `standard` defaulting to **`google-ai-plan/gemini-helium`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
@@ -51,6 +51,12 @@ opencode plugin add github:rechedev9/opencode-loom
 ### Enable the Desktop GUI
 
 In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve **OpenCode Loom** (`server-rpc`, `server-write`), and reload if prompted.
+
+### Notes
+
+- `gh` is optional. PR and CI status need it installed and authenticated (`gh auth login`); on macOS it must also be on the `PATH` the OpenCode server inherits.
+- State is local to each machine (`~/.config/opencode/opencode-projects-state.json`) and holds absolute paths, so it cannot be copied between Windows and macOS.
+- To uninstall, run `opencode plugin remove github:rechedev9/opencode-loom`. The state file is kept until you delete it.
 
 ---
 
@@ -138,7 +144,7 @@ The companion talks only to the existing `ProjectsRpc` contract (`listProjects`,
 
 ## Development
 
-Requires **Node.js 22.6+** (CI tests Node 22 and 24 on Ubuntu and Windows), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
+Requires **Node.js 22.6+** (CI tests Node 22 and 24 on Ubuntu, Windows, and macOS), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
 
 ```sh
 git clone https://github.com/rechedev9/opencode-loom.git

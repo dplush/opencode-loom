@@ -1,6 +1,6 @@
 import { emptyTimelineState } from "./format";
 import { extractEventSessionId, getNumber, getProp, getString } from "./parsers-common";
-import { refreshPlanForEvents, shouldRefreshMissionControlOnPatch } from "./refresh-gate";
+import { refreshPlanForEvents } from "./refresh-gate";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { createStreamCoalescer } from "./stream-buffer";
 import {
@@ -79,11 +79,11 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
   }
 
   function scheduleMissionControlRefresh(): void {
-    if (!shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) return;
+    if (state.missionControlOverview === null) return;
     if (missionControlDebounceTask) missionControlDebounceTask.cancel();
     missionControlDebounceTask = task.delay(RPC_PROJECTS_DEBOUNCE_SEC, () => {
       missionControlDebounceTask = null;
-      if (shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) {
+      if (state.missionControlOverview !== null) {
         rpc.loadWorkspaceOverview(true);
       }
     });
@@ -99,7 +99,7 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
       const reasons = Array.from(pendingRpcReasons);
       pendingRpcProjectIds.clear();
       pendingRpcReasons.clear();
-      if (shouldRefreshMissionControlOnPatch(state.missionControlOverview !== null)) {
+      if (state.missionControlOverview !== null) {
         if (missionControlDebounceTask) {
           missionControlDebounceTask.cancel();
           missionControlDebounceTask = null;

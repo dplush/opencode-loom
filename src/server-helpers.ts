@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { canonicalPath } from "./paths.ts";
 import { redactSensitiveText } from "./security.ts";
 import type { ModelTier, ThreadStatus } from "./types.ts";
 
@@ -63,7 +64,7 @@ export function readStringArray(value: unknown, key: string): string[] | undefin
 }
 
 export function normalizeDir(dir: string, platform: NodeJS.Platform = process.platform): string {
-  const trimmed = dir.trim();
+  const trimmed = canonicalPath(dir.trim(), platform);
   if (!trimmed) return "";
   const isWin = platform === "win32" || /^[a-zA-Z]:[\\/]/.test(trimmed);
   const pathMod = isWin ? path.win32 : path.posix;
@@ -199,18 +200,31 @@ export function extractSessionID(event: unknown): string | undefined {
   return readString(event, "sessionID") ?? readString(prop(event, "data"), "sessionID");
 }
 
+async function localBranchExists(repoDir: string, branch: string): Promise<boolean> {
+  try {
+    await execFileAsync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoDir });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Creates `branch` in a new worktree; `reuseBranch` checks it out instead when it already exists. */
 export async function createGitWorktree(
   repoDir: string,
   worktreeName: string,
   branch: string,
   baseRoot?: string,
+  reuseBranch = false,
 ): Promise<string> {
   const root =
     baseRoot ??
     path.join(os.homedir(), ".local", "share", "opencode", "projects-worktrees", path.basename(repoDir));
   await fs.mkdir(root, { recursive: true });
   const targetDir = path.join(root, worktreeName);
-  await execFileAsync("git", ["worktree", "add", "-b", branch, targetDir], { cwd: repoDir });
+  const checkout =
+    reuseBranch && (await localBranchExists(repoDir, branch)) ? [targetDir, branch] : ["-b", branch, targetDir];
+  await execFileAsync("git", ["worktree", "add", ...checkout], { cwd: repoDir });
   return targetDir;
 }
 

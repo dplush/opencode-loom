@@ -627,8 +627,6 @@ export interface ProjectsApp {
   ) => void;
   getSidebarVersion?: () => number;
   applyProjectSettingPatch?: (projectID: string, patch: ProjectSettingFieldPatch) => void;
-  isConfirmingVerifyCommand?: (projectID: string) => boolean;
-  handleConfirmVerifyCommand?: (projectID: string) => void;
 }
 
 export interface ProjectSettingFieldPatch {

@@ -609,8 +609,6 @@ export default plugin.defineWindow((ctx) => {
     submitThreadReply: rpc.submitThreadReply,
     handleSaveProjectSettings: rpc.handleSaveProjectSettings,
     applyProjectSettingPatch: rpc.applyProjectSettingPatch,
-    isConfirmingVerifyCommand: rpc.isConfirmingVerifyCommand,
-    handleConfirmVerifyCommand: rpc.handleConfirmVerifyCommand,
     handleWriteMemory: rpc.handleWriteMemory,
     handleDeleteMemory: rpc.handleDeleteMemory,
     getSuggestionBusyKey: () => state.suggestionBusyKey,
@@ -700,7 +698,7 @@ export default plugin.defineWindow((ctx) => {
   });
   // Register modular dialogs, menus & slots
   registerProjectDialogsAndMenus(ctx, {
-    services: { Server, Sessions, Tabs, Layout, Dialog, Toast },
+    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Models },
     editors: { nameEditor, goalEditor, directoryEditor, instructionsEditor },
     changed,
     state,

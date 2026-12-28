@@ -1,6 +1,11 @@
 import type { Plugin } from "@opencode/plugin";
-import type { CrossProjectService } from "./cross-project.ts";
-import { isCoordinatorOnlyTool, resolveSafeArtifactPath } from "./security.ts";
+import { isCrossProjectReadAllowed, type CrossProjectService } from "./cross-project.ts";
+import {
+  isCoordinatorOnlyTool,
+  isCoordinatorSession,
+  redactSensitiveText,
+  resolveSafeArtifactPath,
+} from "./security.ts";
 import { isProjectPausedError, PROJECT_PAUSED_ERROR } from "./errors.ts";
 import {
   extractPrUrlFromText,
@@ -52,6 +57,14 @@ export interface CleanupThreadsParams {
   readonly olderThanHours?: number;
   readonly removeSessions?: boolean;
   readonly resolvedSubtitle?: string;
+  readonly threadIDs?: readonly string[];
+}
+
+export interface CleanupThreadsResult {
+  readonly affected: number;
+  readonly threadIDs: string[];
+  /** Threads kept because their worktree has uncommitted changes. */
+  readonly preservedThreadIDs?: string[];
 }
 
 export interface ProjectToolsDeps {
@@ -71,7 +84,7 @@ export interface ProjectToolsDeps {
   ) => Promise<ThreadRecord | undefined>;
   readonly cleanupThreads: (
     input: CleanupThreadsParams,
-  ) => Promise<{ affected: number; threadIDs: string[] } | undefined>;
+  ) => Promise<CleanupThreadsResult | undefined>;
   readonly snoozeThread: (input: {
     threadID: string;
     durationMinutes: number;
@@ -150,11 +163,109 @@ export function registerProjectTools(
     sessionID: string,
   ): Promise<{ content: string } | undefined> => {
     if (!isCoordinatorOnlyTool(toolName)) return undefined;
+    const callerProject = await store.findProjectBySession(sessionID);
+    if (callerProject && isCoordinatorSession(callerProject, sessionID)) return undefined;
     const workerThread = await store.findThreadBySession(sessionID);
-    if (!workerThread) return undefined;
+    if (workerThread) {
+      return {
+        content: `Tool "${toolName}" is restricted to the Project Coordinator and cannot be called by worker thread "${workerThread.title}" (${workerThread.id}).`,
+      };
+    }
     return {
-      content: `Tool "${toolName}" is restricted to the Project Coordinator and cannot be called by worker thread "${workerThread.title}" (${workerThread.id}).`,
+      content: "Current session does not belong to a project.",
     };
+  };
+
+  type CoordinatorThreadAccess =
+    | { readonly ok: true; readonly project: ProjectRecord; readonly thread: ThreadRecord }
+    | { readonly ok: false; readonly content: string };
+
+  const resolveCoordinatorOwnedThread = async (
+    toolName: string,
+    sessionID: string,
+    threadID: string,
+  ): Promise<CoordinatorThreadAccess> => {
+    const denied = await rejectIfWorkerSession(toolName, sessionID);
+    if (denied) return { ok: false, content: denied.content };
+    const project = await store.findProjectBySession(sessionID);
+    if (!project) return { ok: false, content: "Current session does not belong to a project." };
+    const thread = await store.getThread(threadID);
+    if (!thread) return { ok: false, content: `Thread ${threadID} not found.` };
+    if (thread.projectID !== project.id) {
+      return {
+        ok: false,
+        content: `Thread ${threadID} belongs to another project. Use the cross-project tools (project_read_project or project_manage_external_thread), which require explicit user approval.`,
+      };
+    }
+    return { ok: true, project, thread };
+  };
+
+  const READ_THREAD_MAX_CONTENT_CHARS = 20_000;
+  const READ_THREAD_STRING_LIMITS: readonly number[] = [4000, 2000, 1000, 500, 200, 80, 20];
+
+  const redactUnknownStrings = (value: unknown): unknown => {
+    if (typeof value === "string") return redactSensitiveText(value);
+    if (Array.isArray(value)) return value.map((item) => redactUnknownStrings(item));
+    if (typeof value === "object" && value !== null) {
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(value)) {
+        result[key] = redactUnknownStrings(prop(value, key));
+      }
+      return result;
+    }
+    return value;
+  };
+
+  const truncateUnknownStrings = (value: unknown, maxChars: number): unknown => {
+    if (typeof value === "string") {
+      if (value.length <= maxChars) return value;
+      return maxChars <= 1 ? "…" : `${value.slice(0, maxChars - 1)}…`;
+    }
+    if (Array.isArray(value)) return value.map((item) => truncateUnknownStrings(item, maxChars));
+    if (typeof value === "object" && value !== null) {
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(value)) {
+        result[key] = truncateUnknownStrings(prop(value, key), maxChars);
+      }
+      return result;
+    }
+    return value;
+  };
+
+  const serializeReadThreadPayload = (payload: {
+    readonly thread: unknown;
+    readonly sessionMissing: boolean;
+    readonly recentMessageCount: number;
+    readonly recent: unknown;
+  }): string => {
+    const direct = JSON.stringify(payload, null, 2);
+    if (direct.length <= READ_THREAD_MAX_CONTENT_CHARS) return direct;
+    for (const maxChars of READ_THREAD_STRING_LIMITS) {
+      const bounded = JSON.stringify(
+        {
+          thread: truncateUnknownStrings(payload.thread, maxChars),
+          sessionMissing: payload.sessionMissing,
+          recentMessageCount: payload.recentMessageCount,
+          recent: truncateUnknownStrings(payload.recent, maxChars),
+          truncated: true,
+        },
+        null,
+        2,
+      );
+      if (bounded.length <= READ_THREAD_MAX_CONTENT_CHARS) return bounded;
+    }
+    return JSON.stringify(
+      {
+        thread: truncateUnknownStrings(payload.thread, 80),
+        sessionMissing: payload.sessionMissing,
+        recentMessageCount: payload.recentMessageCount,
+        recent: [],
+        truncated: true,
+        note: "Thread output was truncated to fit the size limit.",
+      },
+      null,
+      2,
+    ).slice(0, READ_THREAD_MAX_CONTENT_CHARS);
   };
 
   return tool.transform((editor) => {
@@ -203,6 +314,12 @@ export function registerProjectTools(
         if (!project) {
           return {
             content: "Current session does not belong to a coordinated project. Create a project first.",
+          };
+        }
+        if (project.threadStartMode === "propose") {
+          return {
+            content:
+              'This project is in "propose" thread start mode, so project_spawn_thread cannot launch threads. Use project_suggest_threads so the user can approve or launch them.',
           };
         }
         let thread: ThreadRecord | undefined;
@@ -262,6 +379,12 @@ export function registerProjectTools(
         const threadID = readString(rawInput, "threadID");
         const message = readString(rawInput, "message");
         if (!threadID || !message) return { content: "threadID and message are required." };
+        const access = await resolveCoordinatorOwnedThread(
+          "project_send_to_thread",
+          context.sessionID,
+          threadID,
+        );
+        if (!access.ok) return { content: access.content };
         let updated;
         try {
           updated = await deps.deliverMessageToThread(threadID, message, "Procesando seguimiento");
@@ -293,16 +416,16 @@ export function registerProjectTools(
         if (!threadID) return { content: "threadID is required." };
         const thread = await store.getThread(threadID);
         if (!thread) return { content: `Thread ${threadID} not found.` };
-        // F2: scope reads to the caller's own project. Cross-project thread
-        // reads require the target project to allow external access (the
-        // higher-level project_read_project / project_manage_external_thread
-        // tools handle the explicit-approval path).
         const callerProject = await store.findProjectBySession(context.sessionID);
-        if (callerProject && thread.projectID !== callerProject.id) {
+        if (!callerProject) {
+          return { content: "Current session does not belong to a project." };
+        }
+        const isCrossProject = thread.projectID !== callerProject.id;
+        if (isCrossProject) {
           const targetProject = await store.getProject(thread.projectID);
-          if (targetProject?.allowExternalAccess !== true) {
+          if (!targetProject || !isCrossProjectReadAllowed(callerProject, targetProject)) {
             return {
-              content: `Thread ${threadID} belongs to another project. Reading it requires that project to allow external access (allowExternalAccess) or an explicit read approval.`,
+              content: `Thread ${threadID} belongs to another project. Reading it requires that project to allow external access (allowExternalAccess), an explicit cross-project read permission, or explicit read approval.`,
             };
           }
         }
@@ -319,17 +442,15 @@ export function registerProjectTools(
         const safeLimit = rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : 6;
         const max = Math.max(1, Math.min(20, Math.floor(safeLimit)));
         const recent = messages.slice(-max);
+        const safeThread = isCrossProject ? redactUnknownStrings(thread) : thread;
+        const safeRecent = isCrossProject ? redactUnknownStrings(recent) : recent;
         return {
-          content: JSON.stringify(
-            {
-              thread,
-              sessionMissing,
-              recentMessageCount: recent.length,
-              recent,
-            },
-            null,
-            2,
-          ),
+          content: serializeReadThreadPayload({
+            thread: safeThread,
+            sessionMissing,
+            recentMessageCount: recent.length,
+            recent: safeRecent,
+          }),
         };
       },
     });
@@ -367,11 +488,20 @@ export function registerProjectTools(
         const notifyFlag = readBool(rawInput, "notifyCoordinator");
         const extractedPr = rawPrUrl?.trim() ? extractPrUrlFromText(rawPrUrl) : undefined;
         let acceptedPr = extractedPr;
-        if (acceptedPr && deps.fetchPrInfo) {
-          const verified = await deps
-            .fetchPrInfo(found.worktreeDirectory ?? found.directory, acceptedPr.prUrl)
-            .catch(() => undefined);
-          if (!verified) acceptedPr = undefined;
+        let prWarning: string | undefined;
+        if (extractedPr) {
+          if (!deps.fetchPrInfo) {
+            acceptedPr = undefined;
+            prWarning = `the PR URL ${extractedPr.prUrl} could not be verified because PR verification is unavailable, so it was not saved.`;
+          } else {
+            const verified = await deps
+              .fetchPrInfo(found.worktreeDirectory ?? found.directory, extractedPr.prUrl)
+              .catch(() => undefined);
+            if (!verified) {
+              acceptedPr = undefined;
+              prWarning = `the PR URL ${extractedPr.prUrl} could not be verified (check that the PR exists and is accessible from the repository), so it was not saved.`;
+            }
+          }
         }
 
         const updated = await store.mutateThread(found.id, (current) => {
@@ -422,7 +552,10 @@ export function registerProjectTools(
           await deps.drainProjectQueue(updated.projectID);
         }
 
-        return { content: `Updated thread "${updated.title}" -> ${updated.status}: ${updated.subtitle}` };
+        const baseResponse = `Updated thread "${updated.title}" -> ${updated.status}: ${updated.subtitle}`;
+        return {
+          content: prWarning ? `${baseResponse}\nWarning: ${prWarning}` : baseResponse,
+        };
       },
     });
 
@@ -443,8 +576,13 @@ export function registerProjectTools(
         if (denied) return denied;
         const threadID = readString(rawInput, "threadID");
         if (!threadID) return { content: "threadID is required." };
-        const thread = await store.getThread(threadID);
-        if (!thread) return { content: `Thread ${threadID} not found.` };
+        const access = await resolveCoordinatorOwnedThread(
+          "project_resolve_thread",
+          context.sessionID,
+          threadID,
+        );
+        if (!access.ok) return { content: access.content };
+        const thread = access.thread;
 
         let removedWorktree = false;
         if (readBool(rawInput, "cleanupWorktree") && thread.worktreeDirectory) {
@@ -772,6 +910,12 @@ export function registerProjectTools(
         if (durationMinutes === undefined || !Number.isFinite(durationMinutes) || durationMinutes <= 0) {
           return { content: "durationMinutes must be a positive number." };
         }
+        const access = await resolveCoordinatorOwnedThread(
+          "project_snooze_thread",
+          context.sessionID,
+          threadID,
+        );
+        if (!access.ok) return { content: access.content };
         const updated = await deps.snoozeThread({ threadID, durationMinutes, note });
         if (!updated) return { content: `Thread ${threadID} not found.` };
         return { content: JSON.stringify(updated, null, 2) };

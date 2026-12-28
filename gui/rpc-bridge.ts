@@ -4,8 +4,9 @@ import { formatModelRef, getBool, getProp, getString, isProjectSnapshot, isProje
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
-import { createRefreshGate, decideRefreshCompletion, type RefreshRun } from "./refresh-gate";
-import { mergeTimelineStreamState, timelineChanged } from "./timeline-diff";
+import { createLatestRequestGuard, createRefreshGate, type RefreshRun } from "./refresh-gate";
+import { mergeStreamingAfterReload } from "./streaming-merge";
+import { timelineChanged } from "./timeline-diff";
 import { createSettingsActions } from "./rpc-actions-settings";
 import { createSuggestionActions } from "./rpc-actions-suggestions";
 import { createThreadActions } from "./rpc-actions-threads";
@@ -273,6 +274,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   let pendingLiveTimelineTask: TaskHandle | null = null;
   let pendingLiveTimelineThreadId: string | null = null;
   const refreshGate = createRefreshGate();
+  const projectRefreshGuard = createLatestRequestGuard();
   const deferredSilentTimeline = new Set<string>();
   const isThreadOpen = (threadID: string): boolean =>
     callbacks.isThreadOpen ? callbacks.isThreadOpen(threadID) : state.selectedThreadId === threadID;
@@ -335,8 +337,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     if (maps.timelineInFlight.has(threadID)) return;
     maps.timelineInFlight.add(threadID);
     const existing = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
-    const startMessages = existing.messages;
-    const startStreamingText = existing.streamingText ?? "";
+    const streamingAtRequest = existing.streamingText ?? "";
     if (!silent) {
       maps.timelinesByThread.set(threadID, { ...existing, loading: true, error: null });
       if (isThreadOpen(threadID)) {
@@ -392,27 +393,34 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         const nextFormKey = payloadForms.map((f) => f.formID).join(",");
         const threadStatus = getString(threadObj, "status") ?? findThreadStatus(threadID);
         const isWorking = threadStatus !== undefined ? threadStatus === "working" : undefined;
-        const nextMessages = parseTimelineMessages(payload);
-        const streamFields = mergeTimelineStreamState({
-          startMessages,
-          startStreamingText,
-          current,
-          nextMessages,
-          isWorking,
-        });
+        const parsedMessages = parseTimelineMessages(payload);
+        const mergedStreamingText =
+          isWorking === false
+            ? ""
+            : mergeStreamingAfterReload(
+                streamingAtRequest,
+                current.streamingText ?? "",
+                parsedMessages,
+              );
         const nextTimeline = {
           loading: false,
           loaded: true,
           error: null,
           sessionMissing: getBool(payload, "sessionMissing") ?? false,
-          messages: nextMessages,
+          messages: parsedMessages,
           todos: parseTimelineTodos(payload),
           activeStep: parseActiveStep(payload),
           pendingPermissions: payloadPerms,
           pendingForms: payloadForms,
           model,
           updatedAt: Date.now(),
-          ...streamFields,
+          streamingText: mergedStreamingText,
+          ...(isWorking !== false && current.activeToolLabel !== undefined
+            ? { activeToolLabel: current.activeToolLabel }
+            : {}),
+          ...(isWorking !== false && current.streamingStartedAt !== undefined
+            ? { streamingStartedAt: current.streamingStartedAt }
+            : {}),
         };
         maps.timelinesByThread.set(threadID, nextTimeline);
         changed = timelineChanged(current, nextTimeline, { ignoreStreaming: isWorking !== false });
@@ -547,32 +555,29 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
       } catch (err) {
         state.lastError = String(err);
       } finally {
+        state.loading = false;
+        callbacks.ensureLiveElapsedTicker();
+        // Only touch the signals whose data changed: sidebar summaries + panel.
+        signals.sidebar();
+        signals.panel();
         const nextRun = refreshGate.finish(token);
-        const completion = decideRefreshCompletion(nextRun, scheduledTransientRetry);
-        state.loading = completion.loading;
-        if (completion.flushDeferred) {
-          callbacks.ensureLiveElapsedTicker();
-          // Only touch the signals whose data changed: sidebar summaries + panel.
-          signals.sidebar();
-          signals.panel();
-          const deferred = Array.from(deferredSilentTimeline);
-          deferredSilentTimeline.clear();
-          if (state.selectedThreadId && !state.rpcBlocked) deferred.push(state.selectedThreadId);
-          const seen = new Set<string>();
-          for (const threadID of deferred) {
-            if (seen.has(threadID) || state.rpcBlocked) continue;
-            seen.add(threadID);
-            startTimelineLoad(threadID, true);
+        if (nextRun) {
+          if (scheduledRetryTask) {
+            scheduledRetryTask.cancel();
+            scheduledRetryTask = null;
           }
-        } else if (!completion.startNextRun) {
-          signals.sidebar();
-          signals.panel();
+          runRefresh(nextRun);
         }
-        if (completion.cancelRetry && scheduledRetryTask) {
-          scheduledRetryTask.cancel();
-          scheduledRetryTask = null;
+        if (scheduledTransientRetry) return;
+        const deferred = Array.from(deferredSilentTimeline);
+        deferredSilentTimeline.clear();
+        if (state.selectedThreadId && !state.rpcBlocked) deferred.push(state.selectedThreadId);
+        const seen = new Set<string>();
+        for (const threadID of deferred) {
+          if (seen.has(threadID) || state.rpcBlocked) continue;
+          seen.add(threadID);
+          startTimelineLoad(threadID, true);
         }
-        if (completion.startNextRun) runRefresh(completion.startNextRun);
       }
     });
   }
@@ -580,8 +585,10 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   // Refreshes a single project snapshot without `listProjects` and without
   // touching dialogs/footer signals.
   function refreshProject(projectID: string): void {
+    const requestToken = projectRefreshGuard.begin(projectID);
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "getProject", { projectID });
+      if (!projectRefreshGuard.isLatest(projectID, requestToken)) return;
       if (!res.ok) return;
       const rawSnap = storeSnapshotFromJson(res.json);
       if (!rawSnap) return;

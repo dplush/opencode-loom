@@ -2,6 +2,19 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.13.1] - 2026-12-28
+
+### Fixed
+- **Coordinator wake-up:** when the last active thread finishes, the Coordinator wakes once with every pending notice, instead of waiting for the user to write. If it is already running, it reads them on its next step; a failed delivery keeps them.
+- **Notices:** resolved threads no longer send late updates, a pull request ready for review is not downgraded to a finished turn, a steady stream of events cannot delay a batch forever, and pending batches are sent when the plugin reloads.
+- **End of turn:** `project_report_status` with `idle`, `ready_for_review` or `resolved` applies when the turn really ends, after `verifyCommand`. Threads wait for their own background tasks, and resolving a working thread interrupts it.
+- **Restart:** threads that finished, failed or lost their session while the server was down are reconciled and reported.
+- **Pause:** a paused project no longer starts CI auto-fixes, and pausing, archiving or resuming no longer restores automations it should not.
+- **GUI:** the rate-limit countdown keeps moving, the active tool and timer clear at the end of a turn, new question forms repaint the thread row, and Mission Control follows every thread change.
+
+### Security
+- Redaction also covers PEM keys (even truncated), cookies, database and Redis URLs, signing keys, and `Authorization: Basic` inside JSON. Secrets no longer travel between threads through dependency reports or memory, and cannot break the `<worker-data>` boundary.
+
 ## [0.13.0] - 2026-12-27
 
 ### Fixed

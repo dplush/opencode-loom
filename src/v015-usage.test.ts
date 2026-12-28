@@ -1142,7 +1142,7 @@ test("[v0.15] parser GUI y textos de gasto, saldo/equivalente y límites por mod
   );
   assert.equal(formatUsageCost(1.2, 0), "1,20 $ de saldo");
   assert.equal(formatUsageCost(0, 14.5), "14,50 $ equivalente en suscripciones");
-  assert.equal(formatUsageCost(0, 0), "0 $");
+  assert.equal(formatUsageCost(0, 0), "Sin importe");
   assert.equal(formatUsageCost(0.001, 0), "0,0010 $ de saldo");
   assert.deepEqual(freeLimitLines([], now), ["OpenCode gratis: sin avisos de límite"]);
   assert.deepEqual(

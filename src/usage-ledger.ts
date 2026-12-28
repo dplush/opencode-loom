@@ -840,8 +840,8 @@ export function createUsageCapture(deps: {
           }
         })(),
         new Promise<void>((resolve) => {
+          // Not unref'd: the caller awaits it, and the finally below clears it.
           timer = setTimeout(resolve, effectiveTimeout);
-          timer.unref?.();
         }),
       ]);
     } finally {

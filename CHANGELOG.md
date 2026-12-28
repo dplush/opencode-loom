@@ -2,6 +2,12 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.15.1] - 2026-12-28
+
+### Fixed
+- **Spending without a price:** a provider that reports no cost, such as Claude Agent, shows **Sin importe** instead of `0 $`.
+- **Dispose on Node 22:** the bounded wait for usage capture keeps the process alive until it settles.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added

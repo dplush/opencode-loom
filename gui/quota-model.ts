@@ -349,7 +349,6 @@ export function usageWindowFor(data: UsageBreakdownView, range: UsageRange): Usa
 
 function formatUsdAmount(costUsd: number): string {
   const safe = Math.max(0, Number.isFinite(costUsd) ? costUsd : 0);
-  if (safe === 0) return "0 $";
   if (safe < 0.01) return `${safe.toFixed(4).replace(".", ",")} $`;
   return `${safe.toFixed(2).replace(".", ",")} $`;
 }
@@ -361,7 +360,8 @@ export function formatUsageCost(chargedUsd: number, equivalentUsd: number): stri
   const parts: string[] = [];
   if (charged > 0) parts.push(`${formatUsdAmount(charged)} de saldo`);
   if (equivalent > 0) parts.push(`${formatUsdAmount(equivalent)} equivalente en suscripciones`);
-  if (parts.length === 0) return formatUsdAmount(0);
+  // Free models and providers that report no price both arrive as 0.
+  if (parts.length === 0) return "Sin importe";
   return parts.join(" · ");
 }
 

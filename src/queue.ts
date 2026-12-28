@@ -1,4 +1,5 @@
 import path from "node:path";
+import { quoteWorkerData, redactSensitiveText } from "./security.ts";
 import type {
   ArtifactRecord,
   ModelTier,
@@ -181,7 +182,10 @@ export function buildFanInContext(
     return "";
   }
 
-  return ["## Contexto de hilos previos (Fan-in)", ...sections].join("\n");
+  return [
+    "## Contexto de hilos previos (Fan-in)",
+    quoteWorkerData(redactSensitiveText(sections.join("\n"))),
+  ].join("\n");
 }
 
 export function nextEscalationTier(tier?: ModelTier): ModelTier | undefined {

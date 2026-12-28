@@ -90,8 +90,8 @@ test("buildCoordinatorContextBlock incluye goal, instrucciones, memoria, context
   assert.match(block, /^Goal: Coordinar PRs e issues$/m);
   assert.match(block, /## Project Instructions\nUsa worktrees para cambios de código\./);
   assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-  assert.match(block, /- \*\*<worker-data>max-threads<\/worker-data>\*\*: <worker-data>Ejecutar como máximo 4 hilos a la vez/);
-  assert.match(block, /- \*\*<worker-data>pitfall<\/worker-data>\*\*: <worker-data>No usar casts inseguros/);
+  assert.match(block, /- <worker-data>\*\*max-threads\*\*: Ejecutar como máximo 4 hilos a la vez<\/worker-data>/);
+  assert.match(block, /- <worker-data>\*\*pitfall\*\*: No usar casts inseguros<\/worker-data>/);
   assert.match(block, /## Linked Context/);
   assert.match(block, /- \[repo\] Repositorio principal: C:\\repos\\cliphub/);
   assert.match(block, /- \[url\] Guía de estilo: https:\/\/example\.com\/style/);
@@ -175,7 +175,7 @@ test("buildWorkerContextBlock prefiere worktreeDirectory e incluye instrucciones
   assert.match(block, /^Project goal: Coordinar PRs e issues$/m);
   assert.match(block, /## Project Instructions\nUsa worktrees para cambios de código\./);
   assert.match(block, /## Shared Project Memory \(MEMORY\.md\)/);
-  assert.match(block, /- \*\*<worker-data>max-threads<\/worker-data>\*\*: <worker-data>Ejecutar como máximo 4 hilos a la vez/);
+  assert.match(block, /- <worker-data>\*\*max-threads\*\*: Ejecutar como máximo 4 hilos a la vez<\/worker-data>/);
   assert.match(block, /## Project Context Files & Links/);
   assert.match(block, /- \[repo\] Repositorio principal: C:\\repos\\cliphub/);
 

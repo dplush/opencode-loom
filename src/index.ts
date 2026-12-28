@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 import { createCrossProjectService } from "./cross-project.ts";
-import { createEventHandler, createSessionEventQueue } from "./events.ts";
+import { createEventController, createSessionEventQueue } from "./events.ts";
 import {
   buildRateLimitWaitingPatch,
   isAutoContinueAfterLimitEnabled,
@@ -265,6 +265,7 @@ export async function setupProjectsPlugin(
   const {
     spawnThread,
     deliverMessageToThread,
+    resolveThread,
     cleanupThreads,
     snoozeThread,
     unsnoozeThread,
@@ -285,6 +286,8 @@ export async function setupProjectsPlugin(
     emitChange,
     syncCoordinatorContext,
     notifyCoordinator,
+    clearCollisionsWithThread,
+    clearNotifyThread: notifier.clearThread,
     drainProjectQueue,
   });
 
@@ -420,7 +423,7 @@ export async function setupProjectsPlugin(
       synthetic: ctx.session.synthetic.bind(ctx.session),
       formCreate: ctx.session.form.create ? ctx.session.form.create.bind(ctx.session.form) : undefined,
     },
-    spawnThread, deliverMessageToThread, cleanupThreads, snoozeThread, buildWorkspaceOverview,
+    spawnThread, deliverMessageToThread, resolveThread, cleanupThreads, snoozeThread, buildWorkspaceOverview,
     createProjectAutomation, syncCoordinatorContext, emitChange, notifyCoordinator,
     clearCollisionsWithThread, drainProjectQueue,
     setStepStartedAt: state.setStepStartedAt,
@@ -516,7 +519,66 @@ export async function setupProjectsPlugin(
   });
   disposables.push(() => toolBeforeReg.dispose());
 
+  const eventController = createEventController({
+    ctx,
+    store,
+    nowMs,
+    state,
+    locationDirectory: ctx.location.directory,
+    emitChange,
+    syncCoordinatorContext,
+    syncWorkerContext,
+    notifyCoordinator,
+    afterThreadStopped,
+    promptWithSessionRecovery,
+    clearNotifyThread: notifier.clearThread,
+  });
+  const handleEvent = eventController.handleEvent;
+
+  let disposed = false;
+  const eventQueue = createSessionEventQueue({
+    run: async (event) => {
+      if (event.type === "experimental.idle") {
+        const sid = event.sessionID;
+        if (!sid) return;
+        const found = await store.findThreadBySession(sid);
+        if (!found || found.status === "resolved") return;
+        if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
+        await eventController.finalizeWorkerTurn(found.id, "experimental.idle");
+        return;
+      }
+      await handleEvent(event);
+    },
+    sessionIDFor: (event) => extractSessionID(event) ?? event.sessionID,
+    isStopped: () => disposed || controller.signal.aborted,
+  });
+
+  let stepHookRegistered = false;
   if (ctx.session.hook) {
+    try {
+      const stepHookReg = await ctx.session.hook("experimental.step", async (event) => {
+        try {
+          if (!event.sessionID) return;
+          const project = await store.findProjectBySession(event.sessionID);
+          if (!project || project.coordinatorSessionID !== event.sessionID || project.archived === true) return;
+          notifier.markCoordinatorBusy(project.id);
+          const digest = await notifier.drainPassiveForProject(project.id);
+          if (!digest) return;
+          event.messages.push({
+            text: digest.text,
+            description: digest.description,
+            metadata: digest.metadata,
+          });
+        } catch {
+          /* Never block model steps if passive notice delivery fails. */
+        }
+      });
+      stepHookRegistered = true;
+      disposables.push(() => stepHookReg.dispose());
+    } catch {
+      stepHookRegistered = false;
+    }
+
     const contextHookReg = await ctx.session.hook("context", async (event) => {
       try {
         if (!event.sessionID) return;
@@ -531,6 +593,12 @@ export async function setupProjectsPlugin(
             type: "text",
             text: buildCoordinatorContextBlock(snapshot.project, snapshot.threads),
           });
+          // Fallback when the host does not support experimental.step.
+          if (!stepHookRegistered) {
+            notifier.markCoordinatorBusy(project.id);
+            const digest = await notifier.drainPassiveForProject(project.id);
+            if (digest) event.system.push({ type: "text", text: digest.text });
+          }
           return;
         }
         const thread = await store.findThreadBySession(event.sessionID);
@@ -551,9 +619,33 @@ export async function setupProjectsPlugin(
       try {
         if (!event.sessionID) return;
         const project = await store.findProjectBySession(event.sessionID);
-        if (!project || project.coordinatorSessionID !== event.sessionID) return;
-        if (project.archived === true) return;
-        await notifier.flushProject(project.id);
+        if (project && project.coordinatorSessionID === event.sessionID) {
+          if (project.archived === true) return;
+          await notifier.flushProject(project.id);
+          await notifier.markCoordinatorIdle(project.id);
+          return;
+        }
+        const found = await store.findThreadBySession(event.sessionID);
+        if (!found || found.status === "resolved") return;
+        if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
+        // Only jobs owned by this worker session wake it; descendant jobs wake their own session.
+        const ownedBg = (event.background ?? []).filter((item) => item.sessionID === event.sessionID);
+        if (ownedBg.length > 0) {
+          state.setWaitingBackground(found.id, true);
+          const subtitle = `Esperando ${ownedBg.length} tarea(s) en segundo plano`;
+          const updated = await store.mutateThreadSoft(found.id, (current) =>
+            current.status !== "working" || current.subtitle === subtitle
+              ? undefined
+              : { ...current, subtitle, updatedAt: nowMs() },
+          );
+          if (updated) await emitChange(updated.projectID, "thread_activity", updated.id, updated);
+          return;
+        }
+        const wasWaiting = state.isWaitingBackground(found.id);
+        state.setWaitingBackground(found.id, false);
+        if (wasWaiting || found.status === "working") {
+          await eventQueue.dispatch({ type: "experimental.idle", sessionID: event.sessionID });
+        }
       } catch {
         /* Never block session idle handling if pending flush fails. */
       }
@@ -660,29 +752,6 @@ export async function setupProjectsPlugin(
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());
-
-  const handleEvent = createEventHandler({
-    ctx,
-    store,
-    nowMs,
-    state,
-    locationDirectory: ctx.location.directory,
-    emitChange,
-    syncCoordinatorContext,
-    syncWorkerContext,
-    notifyCoordinator,
-    afterThreadStopped,
-    promptWithSessionRecovery,
-  });
-
-  let disposed = false;
-  const eventQueue = createSessionEventQueue({
-    run: async (event) => {
-      await handleEvent(event);
-    },
-    sessionIDFor: (event) => extractSessionID(event) ?? event.sessionID,
-    isStopped: () => disposed || controller.signal.aborted,
-  });
 
   void (async () => {
     let backoffMs = minReconnectBackoffMs;

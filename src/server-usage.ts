@@ -1,4 +1,4 @@
-import { redactSensitiveText } from "./security.ts";
+import { quoteWorkerData, redactSensitiveText } from "./security.ts";
 import type { ThreadStatus, TokenCostSummary } from "./types.ts";
 
 export interface ThreadUsageInput {
@@ -100,17 +100,24 @@ export interface FlushedNotificationBatch {
 
 export interface ThreadNotificationBatcherOptions {
   readonly windowMs?: number;
+  readonly maxWaitMs?: number;
   readonly maxBatchSize?: number;
+  readonly wrapWorkerData?: boolean;
   readonly now?: () => number;
   readonly onFlush: (batch: FlushedNotificationBatch) => Promise<void> | void;
   readonly shouldDeliver?: (
     notification: QueuedThreadNotification,
   ) => Promise<boolean> | boolean;
+  readonly filterBatch?: (
+    projectID: string,
+    items: readonly QueuedThreadNotification[],
+  ) => Promise<QueuedThreadNotification[]> | QueuedThreadNotification[];
   readonly onError?: (error: unknown, batch: FlushedNotificationBatch) => void;
 }
 
 interface PendingProjectBucket {
   coordinatorSessionID: string;
+  firstQueuedAt: number;
   readonly byThreadID: Map<string, QueuedThreadNotification>;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -119,9 +126,24 @@ const DEFAULT_BATCH_WINDOW_MS = 1500;
 const DEFAULT_MAX_BATCH_SIZE = 25;
 const MAX_BATCH_DETAIL_CHARS = 400;
 
-function formatSingleNotificationText(item: QueuedThreadNotification): string {
-  const safeHeadline = redactSensitiveText(item.headline);
-  const safeDetails = item.details !== undefined ? redactSensitiveText(item.details) : undefined;
+function isWakeNotificationStatus(status: ThreadStatus): boolean {
+  return status === "waiting_on_you" || status === "ready_for_review" || status === "landing";
+}
+
+function sanitizeWorkerField(text: string, wrapWorkerData: boolean): string {
+  const redacted = redactSensitiveText(text);
+  return wrapWorkerData ? quoteWorkerData(redacted) : redacted;
+}
+
+function formatSingleNotificationText(item: QueuedThreadNotification, wrapWorkerData: boolean): string {
+  const safeHeadline = sanitizeWorkerField(item.headline, wrapWorkerData);
+  const redactedDetails = item.details !== undefined ? redactSensitiveText(item.details) : undefined;
+  const safeDetails =
+    redactedDetails !== undefined && redactedDetails.length > 0
+      ? wrapWorkerData
+        ? quoteWorkerData(redactedDetails)
+        : redactedDetails
+      : undefined;
   const lines = [
     `↩ Thread update: "${item.threadTitle}" (${item.threadID})`,
     `Status: ${item.status}`,
@@ -133,19 +155,27 @@ function formatSingleNotificationText(item: QueuedThreadNotification): string {
   return lines.join("\n");
 }
 
-function summarizeBatchDetails(details: string | undefined): string | undefined {
+function summarizeBatchDetails(
+  details: string | undefined,
+  wrapWorkerData: boolean,
+): string | undefined {
   if (!details) return undefined;
   const singleLine = redactSensitiveText(details).replace(/\s+/g, " ").trim();
   if (!singleLine) return undefined;
-  if (singleLine.length <= MAX_BATCH_DETAIL_CHARS) return singleLine;
-  return `${singleLine.slice(0, MAX_BATCH_DETAIL_CHARS - 3)}...`;
+  const truncated =
+    singleLine.length <= MAX_BATCH_DETAIL_CHARS
+      ? singleLine
+      : `${singleLine.slice(0, MAX_BATCH_DETAIL_CHARS - 3)}...`;
+  return wrapWorkerData ? quoteWorkerData(truncated) : truncated;
 }
 
 export function formatBatchedCoordinatorNotification(
   projectID: string,
   coordinatorSessionID: string,
   items: readonly QueuedThreadNotification[],
+  options?: { readonly wrapWorkerData?: boolean },
 ): FlushedNotificationBatch {
+  const wrapWorkerData = options?.wrapWorkerData === true;
   if (items.length === 1) {
     const first = items[0];
     if (first) {
@@ -154,19 +184,20 @@ export function formatBatchedCoordinatorNotification(
         coordinatorSessionID,
         items,
         description: `↩ ${first.threadTitle}`,
-        text: formatSingleNotificationText(first),
+        text: formatSingleNotificationText(first, wrapWorkerData),
       };
     }
   }
 
   const lines: string[] = [`↩ Thread updates (${items.length}):`];
   for (const item of items) {
-    const safeHeadline = redactSensitiveText(item.headline).replace(/\s+/g, " ").trim();
+    const redactedHeadline = redactSensitiveText(item.headline).replace(/\s+/g, " ").trim();
+    const safeHeadline = wrapWorkerData ? quoteWorkerData(redactedHeadline) : redactedHeadline;
     const parts = [`- "${item.threadTitle}" (${item.threadID}) [${item.status}]: ${safeHeadline}`];
     if (item.branch) parts.push(`Branch: ${item.branch}`);
     if (item.prUrl) parts.push(`PR: ${item.prUrl}`);
     lines.push(parts.join(" | "));
-    const summary = summarizeBatchDetails(item.details);
+    const summary = summarizeBatchDetails(item.details, wrapWorkerData);
     if (summary) {
       lines.push(`  ${summary}`);
     }
@@ -183,12 +214,18 @@ export function formatBatchedCoordinatorNotification(
 
 export class ThreadNotificationBatcher {
   readonly #windowMs: number;
+  readonly #maxWaitMs: number;
   readonly #maxBatchSize: number;
+  readonly #wrapWorkerData: boolean;
   readonly #now: () => number;
   readonly #onFlush: (batch: FlushedNotificationBatch) => Promise<void> | void;
   readonly #shouldDeliver?: (
     notification: QueuedThreadNotification,
   ) => Promise<boolean> | boolean;
+  readonly #filterBatch?: (
+    projectID: string,
+    items: readonly QueuedThreadNotification[],
+  ) => Promise<QueuedThreadNotification[]> | QueuedThreadNotification[];
   readonly #onError?: (error: unknown, batch: FlushedNotificationBatch) => void;
   readonly #buckets = new Map<string, PendingProjectBucket>();
   readonly #inFlight = new Set<Promise<void>>();
@@ -199,25 +236,33 @@ export class ThreadNotificationBatcher {
       options.windowMs !== undefined && Number.isFinite(options.windowMs) && options.windowMs >= 0
         ? Math.floor(options.windowMs)
         : DEFAULT_BATCH_WINDOW_MS;
+    this.#maxWaitMs =
+      options.maxWaitMs !== undefined && Number.isFinite(options.maxWaitMs) && options.maxWaitMs >= 0
+        ? Math.floor(options.maxWaitMs)
+        : this.#windowMs * 2;
     this.#maxBatchSize =
       options.maxBatchSize !== undefined &&
       Number.isFinite(options.maxBatchSize) &&
       options.maxBatchSize >= 1
         ? Math.floor(options.maxBatchSize)
         : DEFAULT_MAX_BATCH_SIZE;
+    this.#wrapWorkerData = options.wrapWorkerData === true;
     this.#now = options.now ?? (() => Date.now());
     this.#onFlush = options.onFlush;
     this.#shouldDeliver = options.shouldDeliver;
+    this.#filterBatch = options.filterBatch;
     this.#onError = options.onError;
   }
 
   enqueue(notification: QueuedThreadNotification): void {
     if (this.#disposed) return;
+    const now = this.#now();
 
     let bucket = this.#buckets.get(notification.projectID);
     if (!bucket) {
       bucket = {
         coordinatorSessionID: notification.coordinatorSessionID,
+        firstQueuedAt: now,
         byThreadID: new Map(),
       };
       this.#buckets.set(notification.projectID, bucket);
@@ -226,12 +271,25 @@ export class ThreadNotificationBatcher {
     }
 
     const existing = bucket.byThreadID.get(notification.threadID);
-    const merged: QueuedThreadNotification = {
-      ...notification,
-      branch: notification.branch ?? existing?.branch,
-      prUrl: notification.prUrl ?? existing?.prUrl,
-      queuedAt: notification.queuedAt ?? existing?.queuedAt ?? this.#now(),
-    };
+    // Never let a non-wake status downgrade an already-queued wake status.
+    const preserveExisting =
+      existing !== undefined &&
+      isWakeNotificationStatus(existing.status) &&
+      !isWakeNotificationStatus(notification.status);
+    const merged: QueuedThreadNotification = preserveExisting
+      ? {
+          ...existing,
+          coordinatorSessionID: notification.coordinatorSessionID,
+          branch: notification.branch ?? existing.branch,
+          prUrl: notification.prUrl ?? existing.prUrl,
+          queuedAt: existing.queuedAt ?? now,
+        }
+      : {
+          ...notification,
+          branch: notification.branch ?? existing?.branch,
+          prUrl: notification.prUrl ?? existing?.prUrl,
+          queuedAt: notification.queuedAt ?? existing?.queuedAt ?? now,
+        };
     bucket.byThreadID.set(notification.threadID, merged);
 
     if (bucket.byThreadID.size >= this.#maxBatchSize) {
@@ -243,16 +301,47 @@ export class ThreadNotificationBatcher {
       return;
     }
 
-    // Trailing debounce: every new notification restarts the window so a
-    // cascade of thread completions lands in a single digest.
+    // Trailing debounce bounded by maxWaitMs from the first item in the bucket
+    // so a steady stream of events cannot starve the flush indefinitely.
+    const remainingMax = Math.max(0, bucket.firstQueuedAt + this.#maxWaitMs - now);
+    if (this.#windowMs > 0 && remainingMax === 0) {
+      if (bucket.timer !== undefined) {
+        clearTimeout(bucket.timer);
+        bucket.timer = undefined;
+      }
+      void this.flushProject(notification.projectID);
+      return;
+    }
+
     if (bucket.timer !== undefined) {
       clearTimeout(bucket.timer);
     }
+    const delayMs = Math.min(this.#windowMs, remainingMax);
     const timer = setTimeout(() => {
       void this.flushProject(notification.projectID);
-    }, this.#windowMs);
+    }, delayMs);
     timer.unref?.();
     bucket.timer = timer;
+  }
+
+  removeThread(threadID: string): number {
+    let removed = 0;
+    for (const [projectID, bucket] of this.#buckets) {
+      for (const [entryThreadID, item] of bucket.byThreadID) {
+        if (entryThreadID === threadID || item.otherThreadID === threadID) {
+          bucket.byThreadID.delete(entryThreadID);
+          removed += 1;
+        }
+      }
+      if (bucket.byThreadID.size === 0) {
+        if (bucket.timer !== undefined) {
+          clearTimeout(bucket.timer);
+          bucket.timer = undefined;
+        }
+        this.#buckets.delete(projectID);
+      }
+    }
+    return removed;
   }
 
   pendingCount(projectID?: string): number {
@@ -275,13 +364,18 @@ export class ThreadNotificationBatcher {
     }
     this.#buckets.delete(projectID);
 
-    const items: QueuedThreadNotification[] = [];
-    for (const candidate of bucket.byThreadID.values()) {
-      if (this.#shouldDeliver !== undefined) {
-        const deliverable = await this.#shouldDeliver(candidate);
-        if (!deliverable) continue;
+    let items: QueuedThreadNotification[];
+    if (this.#filterBatch !== undefined) {
+      items = await this.#filterBatch(projectID, [...bucket.byThreadID.values()]);
+    } else {
+      items = [];
+      for (const candidate of bucket.byThreadID.values()) {
+        if (this.#shouldDeliver !== undefined) {
+          const deliverable = await this.#shouldDeliver(candidate);
+          if (!deliverable) continue;
+        }
+        items.push(candidate);
       }
-      items.push(candidate);
     }
     if (items.length === 0) return false;
 
@@ -289,6 +383,7 @@ export class ThreadNotificationBatcher {
       projectID,
       bucket.coordinatorSessionID,
       items,
+      { wrapWorkerData: this.#wrapWorkerData },
     );
 
     const task = (async () => {
@@ -328,6 +423,7 @@ export class ThreadNotificationBatcher {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    await this.flushAll();
     this.clear();
     if (this.#inFlight.size > 0) {
       await Promise.allSettled([...this.#inFlight]);

@@ -26,6 +26,11 @@ export interface ReconcileRuntimeDeps {
     details?: string,
     notifyOptions?: { deduplicate?: boolean; otherThreadID?: string },
   ) => Promise<boolean>;
+  readonly clearCollisionsWithThread: (
+    projectID: string,
+    finishedThreadIDs: readonly string[],
+  ) => Promise<void>;
+  readonly clearNotifyThread?: (threadID: string) => void;
   readonly drainProjectQueue: (projectID: string) => Promise<unknown>;
 }
 
@@ -46,15 +51,17 @@ export function createReconcileRuntime(deps: ReconcileRuntimeDeps) {
     let changedAny = false;
     for (const thread of await store.listThreads(project.id)) {
       if (deps.signal.aborted) return;
-      if (thread.status !== "working" || !thread.sessionID) continue;
+      if (thread.status !== "working") continue;
 
       let messages;
-      let sessionMissing = false;
-      try {
-        messages = await ctx.session.context({ sessionID: thread.sessionID });
-      } catch (error) {
-        if (isSessionNotFoundError(error)) sessionMissing = true;
-        else continue;
+      let sessionMissing = !thread.sessionID;
+      if (!sessionMissing) {
+        try {
+          messages = await ctx.session.context({ sessionID: thread.sessionID });
+        } catch (error) {
+          if (isSessionNotFoundError(error)) sessionMissing = true;
+          else continue;
+        }
       }
 
       if (sessionMissing) {
@@ -66,11 +73,14 @@ export function createReconcileRuntime(deps: ReconcileRuntimeDeps) {
                 status: "waiting_on_you",
                 waitingReason: "Sesión no encontrada tras reinicio: escribe un mensaje para recuperar el hilo",
                 subtitle: "Sesión ausente",
+                rateLimitedUntil: undefined,
+                pendingCompletion: undefined,
                 updatedAt: nowMs(),
               },
         );
         if (updated && updated.status !== "working") {
           changedAny = true;
+          await deps.clearCollisionsWithThread(project.id, [updated.id]);
           await deps.emitChange(project.id, "thread_reconciled", updated.id, updated);
           await deps.notifyCoordinator(
             project,
@@ -98,6 +108,8 @@ export function createReconcileRuntime(deps: ReconcileRuntimeDeps) {
           outcome === "interrupted" || errorInfo.kind === "other"
             ? "Hilo interrumpido tras reinicio del servidor"
             : errorInfo.summary;
+        const lastError =
+          outcome === "interrupted" && errorInfo.kind === "other" ? reason : errorInfo.summary;
         const updated = await store.mutateThread(thread.id, (current) =>
           current.status !== "working"
             ? undefined
@@ -106,33 +118,72 @@ export function createReconcileRuntime(deps: ReconcileRuntimeDeps) {
                 status: "waiting_on_you",
                 subtitle: "Interrumpido (reinicio)",
                 waitingReason: reason,
-                lastError: errorInfo.summary,
+                lastError,
+                rateLimitedUntil: undefined,
+                pendingCompletion: undefined,
                 updatedAt: nowMs(),
               },
         );
         if (updated && updated.status !== "working") {
           changedAny = true;
+          await deps.clearCollisionsWithThread(project.id, [updated.id]);
           await deps.emitChange(project.id, "thread_reconciled", updated.id, updated);
           await deps.notifyCoordinator(project, updated, reason);
         }
         continue;
       }
 
-      const nextStatus: ThreadStatus = thread.prUrl ? "ready_for_review" : "idle";
-      const updated = await store.mutateThread(thread.id, (current) =>
-        current.status !== "working"
-          ? undefined
-          : {
-              ...current,
-              status: nextStatus,
-              subtitle: nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
-              waitingReason: undefined,
-              updatedAt: nowMs(),
-            },
-      );
+      let notifyAfterReconcile = false;
+      const updated = await store.mutateThread(thread.id, (current) => {
+        if (current.status !== "working") return undefined;
+        const pending = current.pendingCompletion;
+        notifyAfterReconcile = pending?.notifyCoordinator !== false;
+        const nextStatus: ThreadStatus = pending
+          ? pending.status
+          : current.prUrl
+            ? "ready_for_review"
+            : "idle";
+        const nextSubtitle = pending
+          ? pending.subtitle
+          : nextStatus === "ready_for_review"
+            ? "PR lista para revisar"
+            : "Turno terminado";
+        const nextSummary = pending?.summary ?? current.lastReportedSummary;
+        const nextPrUrl = pending?.prUrl ?? current.prUrl;
+        const nextPrNumber = pending?.prNumber ?? current.prNumber;
+        return {
+          ...current,
+          status: nextStatus,
+          subtitle: nextSubtitle,
+          ...(nextPrUrl !== undefined ? { prUrl: nextPrUrl } : {}),
+          ...(nextPrNumber !== undefined ? { prNumber: nextPrNumber } : {}),
+          ...(nextSummary !== undefined ? { lastReportedSummary: nextSummary } : {}),
+          waitingReason: undefined,
+          ...(nextStatus === "resolved"
+            ? { snoozedUntil: undefined, snoozeNote: undefined, collisions: undefined }
+            : {}),
+          rateLimitedUntil: undefined,
+          pendingCompletion: undefined,
+          updatedAt: nowMs(),
+        };
+      });
       if (updated && updated.status !== "working") {
         changedAny = true;
+        if (updated.status === "resolved") {
+          state.clearThreadTracking(updated.id);
+          deps.clearNotifyThread?.(updated.id);
+        }
+        await deps.clearCollisionsWithThread(project.id, [updated.id]);
         await deps.emitChange(project.id, "thread_reconciled", updated.id, updated);
+        if (updated.status !== "resolved" && notifyAfterReconcile) {
+          await deps.notifyCoordinator(
+            project,
+            updated,
+            updated.subtitle,
+            updated.lastReportedSummary,
+            { deduplicate: true },
+          );
+        }
       }
     }
     if (changedAny) {

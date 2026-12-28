@@ -958,7 +958,7 @@ test("5. RPC snoozeThread/unsnoozeThread y getWorkspaceOverview con totales y at
             detectedAt: 1000,
           },
         ],
-        updatedAt: 2000,
+        updatedAt: Date.now(),
       }),
       makeThread({
         id: "thr_b_wait",

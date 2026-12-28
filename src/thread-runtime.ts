@@ -12,9 +12,9 @@ import {
 } from "./plugin-helpers.ts";
 import {
   makeId,
-  parseThreadStatus,
   removeCleanGitWorktree,
 } from "./server-helpers.ts";
+import { createThreadCleanupActions } from "./thread-cleanup.ts";
 import type { ProjectStore } from "./store.ts";
 import type {
   ModelTier,
@@ -23,7 +23,6 @@ import type {
   ThreadStatus,
 } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
-import type { CleanupThreadsParams, CleanupThreadsResult } from "./tools.ts";
 
 const PROJECT_CONTEXT_KEY = "opencode-projects.state";
 
@@ -33,6 +32,8 @@ export interface ThreadRuntimeState {
   markNotifiedInCurrentTurn(threadID: string): void;
   setStepStartedAt(threadID: string, timestamp: number): void;
   getStepStartedAt(threadID: string): number | undefined;
+  setWaitingBackground(threadID: string, waiting: boolean): void;
+  isWaitingBackground(threadID: string): boolean;
   clearThreadTracking(threadID: string): void;
 }
 
@@ -40,11 +41,13 @@ export function createThreadRuntimeState(nowMs: () => number): ThreadRuntimeStat
   const notifiedInCurrentTurn = new Set<string>();
   const turnStartedAtByThread = new Map<string, number>();
   const stepStartedAtByThread = new Map<string, number>();
+  const waitingBackgroundThreads = new Set<string>();
   const NOTIFY_FALLBACK_DEDUP_MS = 30000;
 
   return {
     markTurnStarted(threadID: string, timestamp: number = nowMs()): void {
       notifiedInCurrentTurn.delete(threadID);
+      waitingBackgroundThreads.delete(threadID);
       turnStartedAtByThread.set(threadID, timestamp);
       stepStartedAtByThread.set(threadID, timestamp);
     },
@@ -65,8 +68,16 @@ export function createThreadRuntimeState(nowMs: () => number): ThreadRuntimeStat
     getStepStartedAt(threadID: string): number | undefined {
       return stepStartedAtByThread.get(threadID) ?? turnStartedAtByThread.get(threadID);
     },
+    setWaitingBackground(threadID: string, waiting: boolean): void {
+      if (waiting) waitingBackgroundThreads.add(threadID);
+      else waitingBackgroundThreads.delete(threadID);
+    },
+    isWaitingBackground(threadID: string): boolean {
+      return waitingBackgroundThreads.has(threadID);
+    },
     clearThreadTracking(threadID: string): void {
       notifiedInCurrentTurn.delete(threadID);
+      waitingBackgroundThreads.delete(threadID);
       turnStartedAtByThread.delete(threadID);
       stepStartedAtByThread.delete(threadID);
     },
@@ -291,13 +302,22 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     const siblingIDs: string[] = [];
     for (const sibling of threads) {
       if (signal.aborted) return;
-      if (!sibling.collisions?.some((item) => finishedSet.has(item.otherThreadID))) continue;
+      if (!sibling.collisions || sibling.collisions.length === 0) continue;
+      if (
+        !finishedSet.has(sibling.id) &&
+        !sibling.collisions.some((item) => finishedSet.has(item.otherThreadID))
+      ) {
+        continue;
+      }
       siblingIDs.push(sibling.id);
     }
     if (siblingIDs.length === 0) return;
     const cleared = await store.mutateThreads(siblingIDs, (current) => {
       const existing = current.collisions ?? [];
-      const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
+      if (existing.length === 0) return undefined;
+      const remaining = finishedSet.has(current.id)
+        ? []
+        : existing.filter((item) => !finishedSet.has(item.otherThreadID));
       return remaining.length === existing.length
         ? undefined
         : {
@@ -758,6 +778,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       snoozeNote: undefined,
       rateLimitedUntil: undefined,
       verifyAttempts: undefined,
+      pendingCompletion: undefined,
       updatedAt: now,
     }));
     if (!updated) return undefined;
@@ -782,141 +803,17 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     }
   };
 
-  const cleanupThreads = async (
-    input: CleanupThreadsParams,
-  ): Promise<CleanupThreadsResult | undefined> => {
-    const project = await store.getProject(input.projectID);
-    if (!project) return undefined;
-    const mode = input.mode === "delete" ? "delete" : "resolve";
-    const resultWithDirty = (
-      affected: number,
-      threadIDs: string[],
-      dirtyIDs: string[],
-    ): CleanupThreadsResult => ({
-      affected,
-      threadIDs,
-      ...(dirtyIDs.length > 0 ? { preservedThreadIDs: dirtyIDs } : {}),
-    });
-    const requestedIDs =
-      input.threadIDs !== undefined ? new Set<string>(input.threadIDs) : undefined;
-    if (requestedIDs && requestedIDs.size === 0) return resultWithDirty(0, [], []);
-
-    const statusesRequested = input.statuses !== undefined && input.statuses.length > 0;
-    const parsedStatuses: ThreadStatus[] = [];
-    if (statusesRequested) {
-      for (const rawStatus of input.statuses ?? []) {
-        const parsed = parseThreadStatus(rawStatus);
-        if (parsed) parsedStatuses.push(parsed);
-      }
-    }
-    if (statusesRequested && parsedStatuses.length === 0) return resultWithDirty(0, [], []);
-    const statusSet =
-      statusesRequested
-        ? new Set<ThreadStatus>(parsedStatuses)
-        : requestedIDs === undefined
-          ? new Set<ThreadStatus>(["idle"])
-          : undefined;
-
-    const cutoff =
-      input.olderThanHours !== undefined &&
-      Number.isFinite(input.olderThanHours) &&
-      input.olderThanHours > 0
-        ? nowMs() - input.olderThanHours * 60 * 60 * 1000
-        : undefined;
-    const threads = await store.listThreads(project.id);
-    const matching = threads.filter(
-      (t) =>
-        (requestedIDs === undefined || requestedIDs.has(t.id)) &&
-        (statusSet === undefined || statusSet.has(t.status)) &&
-        (cutoff === undefined || t.updatedAt <= cutoff),
-    );
-    if (matching.length === 0) return resultWithDirty(0, [], []);
-
-    const canTouchThread = async (thread: ThreadRecord): Promise<boolean> => {
-      if (thread.status !== "working") return true;
-      if (!thread.sessionID) return false;
-      try {
-        const res = await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
-        return res.interrupted === true;
-      } catch {
-        return false;
-      }
-    };
-
-    const finishCleanup = async (ids: string[], eventReason: string): Promise<void> => {
-      const idSet = new Set(ids);
-      if (threads.some((t) => t.collisions?.some((c) => idSet.has(c.otherThreadID)))) {
-        await clearCollisionsWithThread(project.id, ids);
-      }
-      await deps.syncCoordinatorContext(project.id);
-      await deps.emitChange(project.id, eventReason);
-      await drainProjectQueue(project.id);
-    };
-
-    if (mode === "delete") {
-      const deletedIDs: string[] = [];
-      const dirtyIDs: string[] = [];
-      for (const thread of matching) {
-        if (!(await canTouchThread(thread))) continue;
-        if (thread.worktreeDirectory) {
-          const removed = await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
-          if (!removed) {
-            dirtyIDs.push(thread.id);
-            continue;
-          }
-        }
-        if (input.removeSessions === true && thread.sessionID) {
-          try {
-            await ctx.session.remove({ sessionID: thread.sessionID });
-          } catch {
-            /* ignore */
-          }
-        }
-        state.clearThreadTracking(thread.id);
-        deps.clearNotifyCooldown(thread.id);
-        deletedIDs.push(thread.id);
-      }
-      const affected = deletedIDs.length > 0 ? await store.deleteThreads(deletedIDs) : 0;
-      if (deletedIDs.length > 0) await finishCleanup(deletedIDs, "threads_deleted");
-      return resultWithDirty(affected, deletedIDs, dirtyIDs);
-    }
-
-    const eligible: ThreadRecord[] = [];
-    for (const thread of matching) {
-      if (await canTouchThread(thread)) eligible.push(thread);
-    }
-    if (eligible.length === 0) return resultWithDirty(0, [], []);
-    const resolvedIDs: string[] = [];
-    const subtitle = input.resolvedSubtitle ?? "Resuelto (limpieza)";
-    const removedWorktreeByID = new Map<string, boolean>();
-    for (const thread of eligible) {
-      const removedWorktree = thread.worktreeDirectory
-        ? await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory)
-        : false;
-      removedWorktreeByID.set(thread.id, removedWorktree);
-    }
-    const eligibleIDs = new Set(eligible.map((thread) => thread.id));
-    const resolved = await store.mutateThreads(
-      eligible.map((thread) => thread.id),
-      (current) => {
-        const removedWorktree = removedWorktreeByID.get(current.id) ?? false;
-        if (!eligibleIDs.has(current.id)) return undefined;
-        if (statusSet !== undefined && !statusSet.has(current.status)) return undefined;
-        if (cutoff !== undefined && current.updatedAt > cutoff) return undefined;
-        return {
-          ...current,
-          status: "resolved",
-          subtitle,
-          waitingReason: undefined,
-          worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
-          updatedAt: nowMs(),
-        };
-      },
-    );
-    for (const updated of resolved) resolvedIDs.push(updated.id);
-    if (resolvedIDs.length > 0) await finishCleanup(resolvedIDs, "threads_cleaned");
-    return resultWithDirty(resolvedIDs.length, resolvedIDs, []);
-  };
+  const { resolveThread, cleanupThreads } = createThreadCleanupActions({
+    ctx,
+    store,
+    nowMs,
+    state,
+    clearNotifyCooldown: deps.clearNotifyCooldown,
+    clearCollisionsWithThread,
+    syncCoordinatorContext: deps.syncCoordinatorContext,
+    emitChange: deps.emitChange,
+    drainProjectQueue,
+  });
 
   const snoozeThread = async (input: {
     threadID: string;
@@ -974,6 +871,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
   return {
     spawnThread,
     deliverMessageToThread,
+    resolveThread,
     cleanupThreads,
     snoozeThread,
     unsnoozeThread,

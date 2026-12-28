@@ -94,6 +94,7 @@ function createHarness(directory: string) {
   const toolSchemas = new Map<string, { description: string; input: unknown }>();
   let contextHook: ((event: unknown) => Promise<void>) | undefined;
   let idleHook: ((event: unknown) => Promise<void>) | undefined;
+  let stepHook: ((event: { sessionID: string; first: boolean; messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> }) => Promise<void>) | undefined;
   let waitingResolve: (() => void) | undefined;
   let closed = false;
 
@@ -175,6 +176,11 @@ function createHarness(directory: string) {
             await Reflect.apply(handler, undefined, [event]);
           };
         }
+        if (name === "experimental.step") {
+          stepHook = async (event) => {
+            await Reflect.apply(handler, undefined, [event]);
+          };
+        }
         return { dispose: async () => undefined };
       },
       form: {
@@ -248,6 +254,15 @@ function createHarness(directory: string) {
     await idleHook({ sessionID, background: [] });
   };
 
+  const triggerStepHook = async (
+    sessionID: string,
+  ): Promise<Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>> => {
+    if (!stepHook) throw new Error("experimental.step hook must be registered");
+    const messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> = [];
+    await stepHook({ sessionID, first: true, messages });
+    return messages;
+  };
+
   const invokeTool = async (
     name: string,
     input: unknown,
@@ -282,6 +297,7 @@ function createHarness(directory: string) {
     freshToolSchemas,
     triggerContextHook,
     triggerIdleHook,
+    triggerStepHook,
     invokeTool,
     closeEvents,
   };
@@ -520,7 +536,7 @@ test("v0.12 Top 2: notifications=off no envia synthetic y idle sin PR no despier
       assert.equal(harness.synthetics.length, 1, "waiting_on_you must be immediate");
       assert.equal(harness.synthetics[0]?.resume, true);
 
-      // Idle without PR/question is queued without waking the Coordinator.
+      // Non-urgent report stays in cancellable memory until experimental.step on the Coordinator.
       await store.mutateProject("proj_1", (current) => ({ ...current, notifications: "important" }));
       await harness.invokeTool(
         "project_report_status",
@@ -528,16 +544,14 @@ test("v0.12 Top 2: notifications=off no envia synthetic y idle sin PR no despier
         "ses_worker_2",
       );
       await delay(60);
-      assert.equal(harness.synthetics.length, 1, "non-urgent report stays in the batch window");
+      assert.equal(harness.synthetics.length, 1, "non-urgent report must not enter synthetic inbox");
       await harness.triggerIdleHook("ses_worker_1");
-      assert.equal(harness.synthetics.length, 1, "worker idle hook must not flush coordinator digest");
       await harness.triggerIdleHook("ses_coord_1");
-      assert.equal(harness.synthetics.length, 2, "coordinator idle flushes pending digest immediately");
-      const flushed = harness.synthetics[1];
+      assert.equal(harness.synthetics.length, 1, "coordinator idle must not push passive notice to inbox");
+      const stepMessages = await harness.triggerStepHook("ses_coord_1");
+      assert.equal(stepMessages.length, 1);
+      const flushed = stepMessages[0];
       assert.ok(flushed);
-      assert.equal(flushed.sessionID, "ses_coord_1");
-      assert.equal(flushed.resume, false, "idle without PR must not wake the Coordinator");
-      assert.equal(flushed.delivery, "queue");
       assert.equal(readNumber(flushed.metadata, "batchSize"), 1);
       assert.match(flushed.text, /Avance parcial/);
     } finally {
@@ -566,9 +580,10 @@ test("v0.12 Top 2: reporte working no urgente se agrupa y no despierta; colisió
         "ses_worker_1",
       );
       assert.equal(harness.synthetics.length, 0, "fallback is not urgent");
-      await waitForCondition(() => harness.synthetics.length === 1, 10_000);
-      assert.equal(harness.synthetics[0]?.resume, false);
-      assert.match(harness.synthetics[0]?.text ?? "", /Revisando fallback de caché/);
+      const stepMessages = await harness.triggerStepHook("ses_coord_1");
+      assert.equal(stepMessages.length, 1);
+      assert.match(stepMessages[0]?.text ?? "", /Revisando fallback de caché/);
+      assert.equal(harness.synthetics.length, 0);
     } finally {
       harness.closeEvents();
       await dispose();
@@ -653,6 +668,9 @@ test("v0.12 Top 3: digest con ready_for_review despierta y digest solo de idle n
         { subtitle: "PR lista para revisar", status: "ready_for_review", summary: "listo" },
         "ses_review",
       );
+      // Pending completion applies when the worker turn actually ends.
+      assert.equal(harness.synthetics.length, 0);
+      await harness.triggerIdleHook("ses_review");
       await harness.triggerIdleHook("ses_coord_1");
       assert.equal(harness.synthetics.length, 1);
       assert.equal(harness.synthetics[0]?.resume, true, "ready_for_review is actionable");

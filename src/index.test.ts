@@ -108,6 +108,7 @@ function createMockHarness(directory: string) {
 
   const handlers: RpcHandlerMap = {};
   const eventQueue: Array<{ readonly type: string; readonly sessionID?: string; readonly data?: Record<string, unknown> }> = [];
+  let stepHook: ((event: { sessionID: string; first: boolean; messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> }) => Promise<void>) | undefined;
   let waitingResolve: (() => void) | undefined;
   let closed = false;
 
@@ -255,6 +256,14 @@ function createMockHarness(directory: string) {
         }
         return contextBySession.get(input.sessionID) ?? [];
       },
+      hook: async (name, handler) => {
+        if (name === "experimental.step") {
+          stepHook = async (event) => {
+            await Reflect.apply(handler, undefined, [event]);
+          };
+        }
+        return { dispose: async () => undefined };
+      },
       form: {
         list: async () => [],
         get: async () => {
@@ -303,6 +312,15 @@ function createMockHarness(directory: string) {
   const _checkReg: RegisterParam[0] = ProjectsRpc;
   void _checkReg;
 
+  const triggerStepHook = async (
+    sessionID: string,
+  ): Promise<Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>> => {
+    if (!stepHook) throw new Error("experimental.step hook must be registered");
+    const messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> = [];
+    await stepHook({ sessionID, first: true, messages });
+    return messages;
+  };
+
   return {
     ctx,
     sessions,
@@ -319,6 +337,7 @@ function createMockHarness(directory: string) {
     failCreateDirectories,
     eventChannel,
     callRpc,
+    triggerStepHook,
   };
 }
 
@@ -569,9 +588,7 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
       let updatedBetaStale = await store.getThread("thr_beta_stale");
       while (
         Date.now() < deadline &&
-        (updatedAlphaThread?.status !== "idle" ||
-          updatedBetaStale?.status !== "resolved" ||
-          alpha.synthetics.length < 1)
+        (updatedAlphaThread?.status !== "idle" || updatedBetaStale?.status !== "resolved")
       ) {
         await new Promise((resolve) => setTimeout(resolve, 20));
         updatedAlphaThread = await store.getThread("thr_alpha_live");
@@ -580,8 +597,14 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
 
       assert.ok(updatedAlphaThread);
       assert.equal(updatedAlphaThread.status, "idle");
+      // The last active thread settled, so only the owning instance wakes the Coordinator, once.
+      while (alpha.synthetics.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       assert.equal(alpha.synthetics.length, 1);
       assert.equal(beta.synthetics.length, 0);
+      assert.equal((await alpha.triggerStepHook("ses_coord_1")).length, 0);
+      assert.equal((await beta.triggerStepHook("ses_coord_1")).length, 0);
 
       // Beta auto-resolved its own stale idle thread; Alpha did not touch Beta's project.
       assert.ok(updatedBetaStale);

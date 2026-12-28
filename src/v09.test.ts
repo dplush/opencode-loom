@@ -104,6 +104,7 @@ function createV09Harness(directory: string) {
   const formGetCalls: unknown[] = [];
 
   let toolBeforeInvoker: ((event: unknown) => Promise<void>) | undefined;
+  let stepHook: ((event: { sessionID: string; first: boolean; messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> }) => Promise<void>) | undefined;
   let nextSessionSeq = 1;
   let closed = false;
   let waitingResolve: (() => void) | undefined;
@@ -212,6 +213,14 @@ function createV09Harness(directory: string) {
       interrupt: async () => ({ interrupted: true }),
       update: async () => undefined,
       context: async () => [],
+      hook: async (name, handler) => {
+        if (name === "experimental.step") {
+          stepHook = async (event) => {
+            await Reflect.apply(handler, undefined, [event]);
+          };
+        }
+        return { dispose: async () => undefined };
+      },
       form: {
         list: async (input) => {
           formListCalls.push(input);
@@ -307,6 +316,15 @@ function createV09Harness(directory: string) {
     }
   };
 
+  const triggerStepHook = async (
+    sessionID: string,
+  ): Promise<Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>> => {
+    if (!stepHook) throw new Error("experimental.step hook must be registered");
+    const messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }> = [];
+    await stepHook({ sessionID, first: true, messages });
+    return messages;
+  };
+
   return {
     ctx,
     sessions,
@@ -318,6 +336,7 @@ function createV09Harness(directory: string) {
     formGetCalls,
     callRpc,
     triggerToolBefore,
+    triggerStepHook,
     pushEvent,
     closeEvents,
   };
@@ -815,16 +834,20 @@ test("v0.9 notificaciones: reportes no urgentes se agrupan en un solo synthetic"
       await waitForCondition(async () => {
         const a = await store.getThread("thr_batch_a");
         const b = await store.getThread("thr_batch_b");
-        return a?.status === "idle" && b?.status === "idle";
+        const idleEvents = harness.rpcEvents.filter(
+          (evt) => prop(evt.payload, "reason") === "thread_idle",
+        );
+        return a?.status === "idle" && b?.status === "idle" && idleEvents.length >= 2;
       }, 2000);
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
       assert.equal(harness.synthetics.length, 0);
 
-      await waitForCondition(() => harness.synthetics.length >= 1, 2500);
-      assert.equal(harness.synthetics.length, 1);
-      const sent = harness.synthetics[0];
-      assert.equal(sent.sessionID, "ses_coord_batch");
-      assert.equal(sent.delivery, "queue");
-      assert.equal(sent.resume, false, "idle completions without a PR must not wake the Coordinator");
+      // Idle completions stay in cancellable memory until experimental.step runs on the Coordinator.
+      assert.equal(harness.synthetics.length, 0);
+      const stepMessages = await harness.triggerStepHook("ses_coord_batch");
+      assert.equal(stepMessages.length, 1);
+      const sent = stepMessages[0];
+      assert.ok(sent);
       assert.equal(readString(sent.metadata, "kind"), "thread_report");
       assert.equal(readString(sent.metadata, "projectID"), "proj_batch");
       assert.equal(readNumber(sent.metadata, "batchSize"), 2);

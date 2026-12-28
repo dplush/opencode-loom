@@ -3,7 +3,6 @@ import { isCrossProjectReadAllowed, type CrossProjectService } from "./cross-pro
 import {
   isCoordinatorOnlyTool,
   isCoordinatorSession,
-  redactSensitiveText,
   resolveSafeArtifactPath,
 } from "./security.ts";
 import { isProjectPausedError, PROJECT_PAUSED_ERROR } from "./errors.ts";
@@ -17,10 +16,14 @@ import {
   readNumber,
   readString,
   readStringArray,
-  removeCleanGitWorktree,
 } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import { registerCrossProjectTools } from "./tools-cross.ts";
+import {
+  parseDecisionOptions,
+  redactUnknownStrings,
+  serializeReadThreadPayload,
+} from "./tools-format.ts";
 import { registerMemoryTools } from "./tool-memory.ts";
 import {
   type SetupRecommendationInput,
@@ -82,6 +85,11 @@ export interface ProjectToolsDeps {
     message: string,
     workingSubtitle: string,
   ) => Promise<ThreadRecord | undefined>;
+  readonly resolveThread: (input: {
+    readonly threadID: string;
+    readonly cleanupWorktree?: boolean;
+    readonly subtitle?: string;
+  }) => Promise<ThreadRecord | undefined>;
   readonly cleanupThreads: (
     input: CleanupThreadsParams,
   ) => Promise<CleanupThreadsResult | undefined>;
@@ -122,34 +130,6 @@ export interface ProjectToolsDeps {
     projectID: string,
     recommendations: readonly SetupRecommendationInput[],
   ) => Promise<ProjectRecord | undefined>;
-}
-
-interface ParsedDecisionOption {
-  readonly value: string;
-  readonly label: string;
-  readonly description?: string;
-}
-
-function parseDecisionOptions(raw: unknown): ParsedDecisionOption[] {
-  if (!Array.isArray(raw)) return [];
-  const options: ParsedDecisionOption[] = [];
-  for (const item of raw) {
-    if (typeof item === "string") {
-      const trimmed = item.trim();
-      if (trimmed) {
-        options.push({ value: trimmed, label: trimmed });
-      }
-      continue;
-    }
-    if (typeof item === "object" && item !== null) {
-      const label = readString(item, "label")?.trim();
-      if (!label) continue;
-      const value = readString(item, "value")?.trim() || label;
-      const description = readString(item, "description")?.trim();
-      options.push(description ? { value, label, description } : { value, label });
-    }
-  }
-  return options;
 }
 
 export function registerProjectTools(
@@ -198,74 +178,6 @@ export function registerProjectTools(
       };
     }
     return { ok: true, project, thread };
-  };
-
-  const READ_THREAD_MAX_CONTENT_CHARS = 20_000;
-  const READ_THREAD_STRING_LIMITS: readonly number[] = [4000, 2000, 1000, 500, 200, 80, 20];
-
-  const redactUnknownStrings = (value: unknown): unknown => {
-    if (typeof value === "string") return redactSensitiveText(value);
-    if (Array.isArray(value)) return value.map((item) => redactUnknownStrings(item));
-    if (typeof value === "object" && value !== null) {
-      const result: Record<string, unknown> = {};
-      for (const key of Object.keys(value)) {
-        result[key] = redactUnknownStrings(prop(value, key));
-      }
-      return result;
-    }
-    return value;
-  };
-
-  const truncateUnknownStrings = (value: unknown, maxChars: number): unknown => {
-    if (typeof value === "string") {
-      if (value.length <= maxChars) return value;
-      return maxChars <= 1 ? "…" : `${value.slice(0, maxChars - 1)}…`;
-    }
-    if (Array.isArray(value)) return value.map((item) => truncateUnknownStrings(item, maxChars));
-    if (typeof value === "object" && value !== null) {
-      const result: Record<string, unknown> = {};
-      for (const key of Object.keys(value)) {
-        result[key] = truncateUnknownStrings(prop(value, key), maxChars);
-      }
-      return result;
-    }
-    return value;
-  };
-
-  const serializeReadThreadPayload = (payload: {
-    readonly thread: unknown;
-    readonly sessionMissing: boolean;
-    readonly recentMessageCount: number;
-    readonly recent: unknown;
-  }): string => {
-    const direct = JSON.stringify(payload, null, 2);
-    if (direct.length <= READ_THREAD_MAX_CONTENT_CHARS) return direct;
-    for (const maxChars of READ_THREAD_STRING_LIMITS) {
-      const bounded = JSON.stringify(
-        {
-          thread: truncateUnknownStrings(payload.thread, maxChars),
-          sessionMissing: payload.sessionMissing,
-          recentMessageCount: payload.recentMessageCount,
-          recent: truncateUnknownStrings(payload.recent, maxChars),
-          truncated: true,
-        },
-        null,
-        2,
-      );
-      if (bounded.length <= READ_THREAD_MAX_CONTENT_CHARS) return bounded;
-    }
-    return JSON.stringify(
-      {
-        thread: truncateUnknownStrings(payload.thread, 80),
-        sessionMissing: payload.sessionMissing,
-        recentMessageCount: payload.recentMessageCount,
-        recent: [],
-        truncated: true,
-        note: "Thread output was truncated to fit the size limit.",
-      },
-      null,
-      2,
-    ).slice(0, READ_THREAD_MAX_CONTENT_CHARS);
   };
 
   return tool.transform((editor) => {
@@ -458,7 +370,7 @@ export function registerProjectTools(
     editor.add({
       name: "project_report_status",
       description:
-        "Update the current thread's live 1-line subtitle, PR link, and status, and optionally notify the Project Coordinator.",
+        "Update the current thread's live 1-line subtitle, PR link, and status. working and waiting_on_you apply immediately; idle, ready_for_review, and resolved are saved as pending completion and applied when the current turn ends.",
       input: {
         type: "object",
         properties: {
@@ -480,12 +392,16 @@ export function registerProjectTools(
         if (!subtitle) return { content: "subtitle is required." };
         const found = await store.findThreadBySession(context.sessionID);
         if (!found) return { content: "Current session is not a tracked project thread." };
+        if (found.status === "resolved") {
+          return { content: "Thread is already resolved; status update ignored." };
+        }
 
         const requestedStatus = parseThreadStatus(readString(rawInput, "status"));
         const rawPrUrl = readString(rawInput, "prUrl");
         const summary = readString(rawInput, "summary");
         const waitingReason = readString(rawInput, "waitingReason");
         const notifyFlag = readBool(rawInput, "notifyCoordinator");
+        const safeSubtitle = subtitle.trim().slice(0, 120);
         const extractedPr = rawPrUrl?.trim() ? extractPrUrlFromText(rawPrUrl) : undefined;
         let acceptedPr = extractedPr;
         let prWarning: string | undefined;
@@ -504,22 +420,98 @@ export function registerProjectTools(
           }
         }
 
+        const isTerminalRequest =
+          requestedStatus === "idle" ||
+          requestedStatus === "ready_for_review" ||
+          requestedStatus === "resolved";
+
+        if (isTerminalRequest && found.status === "working") {
+          const now = nowMs();
+          const deferred = await store.mutateThread(found.id, (current) => {
+            if (current.status === "resolved") return undefined;
+            if (current.status !== "working") return undefined;
+            return {
+              ...current,
+              subtitle: safeSubtitle,
+              ...(acceptedPr
+                ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                : {}),
+              lastReportedSummary: summary?.trim() || current.lastReportedSummary,
+              pendingCompletion: {
+                status: requestedStatus,
+                subtitle: safeSubtitle,
+                ...(summary?.trim() ? { summary: summary.trim() } : {}),
+                ...(acceptedPr
+                  ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                  : {}),
+                ...(notifyFlag !== undefined ? { notifyCoordinator: notifyFlag } : {}),
+                reportedAt: now,
+              },
+              updatedAt: now,
+            };
+          });
+          if (!deferred) {
+            const latest = await store.getThread(found.id);
+            if (latest?.status === "resolved") {
+              return { content: "Thread is already resolved; status update ignored." };
+            }
+            return { content: "Current session is not a tracked project thread." };
+          }
+          await deps.emitChange(deferred.projectID, "thread_status_reported", deferred.id);
+          return {
+            content: `Recorded pending completion "${deferred.title}" -> ${requestedStatus}; it will apply when the current turn ends.`,
+          };
+        }
+
+        if (requestedStatus === "resolved") {
+          const prepared = await store.mutateThread(found.id, (current) => {
+            if (current.status === "resolved") return undefined;
+            return {
+              ...current,
+              ...(acceptedPr
+                ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+                : {}),
+              lastReportedSummary: summary?.trim() || current.lastReportedSummary,
+              updatedAt: nowMs(),
+            };
+          });
+          if (!prepared) {
+            return { content: "Thread is already resolved; status update ignored." };
+          }
+          const resolved = await deps.resolveThread({
+            threadID: found.id,
+            subtitle: safeSubtitle,
+          });
+          if (!resolved) return { content: "Current session is not a tracked project thread." };
+          return { content: `Updated thread "${resolved.title}" -> ${resolved.status}: ${resolved.subtitle}` };
+        }
+
         const updated = await store.mutateThread(found.id, (current) => {
+          if (current.status === "resolved") return undefined;
           const nextStatus = requestedStatus ?? current.status;
           return {
             ...current,
             status: nextStatus,
-            subtitle: subtitle.trim().slice(0, 120),
+            subtitle: safeSubtitle,
             waitingReason:
               waitingReason?.trim() || (nextStatus === "waiting_on_you" ? current.waitingReason : undefined),
             ...(acceptedPr
               ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
               : {}),
+            ...(requestedStatus === "working" || requestedStatus === "waiting_on_you"
+              ? { pendingCompletion: undefined }
+              : {}),
             lastReportedSummary: summary?.trim() || current.lastReportedSummary,
             updatedAt: nowMs(),
           };
         });
-        if (!updated) return { content: "Current session is not a tracked project thread." };
+        if (!updated) {
+          const latest = await store.getThread(found.id);
+          if (latest?.status === "resolved") {
+            return { content: "Thread is already resolved; status update ignored." };
+          }
+          return { content: "Current session is not a tracked project thread." };
+        }
 
         if (updated.status === "working") {
           deps.setStepStartedAt(updated.id, updated.updatedAt);
@@ -532,8 +524,7 @@ export function registerProjectTools(
           notifyFlag === true ||
           updated.status === "waiting_on_you" ||
           updated.status === "ready_for_review" ||
-          updated.status === "idle" ||
-          updated.status === "resolved";
+          updated.status === "idle";
 
         if (shouldNotify) {
           const project = await store.getProject(updated.projectID);
@@ -582,29 +573,12 @@ export function registerProjectTools(
           threadID,
         );
         if (!access.ok) return { content: access.content };
-        const thread = access.thread;
 
-        let removedWorktree = false;
-        if (readBool(rawInput, "cleanupWorktree") && thread.worktreeDirectory) {
-          removedWorktree = await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
-        }
-
-        const updated = await store.mutateThread(threadID, (current) => ({
-          ...current,
-          status: "resolved",
-          subtitle: "Resuelto",
-          waitingReason: undefined,
-          snoozedUntil: undefined,
-          snoozeNote: undefined,
-          rateLimitedUntil: undefined,
-          worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
-          updatedAt: nowMs(),
-        }));
+        const updated = await deps.resolveThread({
+          threadID,
+          cleanupWorktree: readBool(rawInput, "cleanupWorktree"),
+        });
         if (!updated) return { content: `Thread ${threadID} not found.` };
-        await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
-        await deps.syncCoordinatorContext(updated.projectID);
-        await deps.emitChange(updated.projectID, "thread_resolved", updated.id);
-        await deps.drainProjectQueue(updated.projectID);
         return { content: `Resolved thread ${updated.title} (${updated.id}).` };
       },
     });

@@ -649,12 +649,15 @@ test("3. store.ts: caché en memoria, invalidación cuando otra instancia o escr
     await storeB.listProjects();
 
     const readMock = t.mock.method(fs, "readFile");
+    // Counts reads of the state itself; releasing the lock also reads the `.lock` file to check its owner.
+    const stateReads = (): number =>
+      readMock.mock.calls.filter((call) => !String(call.arguments[0]).endsWith(".lock")).length;
     try {
       // First read populates cache from disk without hitting readFile repeatedly afterwards.
       const storeFresh = new ProjectStore(statePath);
       const p1 = await storeFresh.getProject("proj_cache");
       assert.ok(p1);
-      assert.equal(readMock.mock.callCount(), 1);
+      assert.equal(stateReads(), 1);
 
       // Repeated reads across different O(1) and list methods reuse the in-memory cache (0 additional readFile calls).
       const p2 = await storeFresh.getProject("proj_cache");
@@ -662,7 +665,7 @@ test("3. store.ts: caché en memoria, invalidación cuando otra instancia o escr
       const foundThread = await storeFresh.findThreadBySession("ses_worker_cache_1");
       const foundByWorker = await storeFresh.findProjectBySession("ses_worker_cache_1");
       const foundByCoord = await storeFresh.findProjectBySession("ses_coord_cache");
-      assert.equal(readMock.mock.callCount(), 1);
+      assert.equal(stateReads(), 1);
 
       assert.equal(p2?.name, "Cache Project");
       assert.equal(listed.length, 1);
@@ -687,11 +690,11 @@ test("3. store.ts: caché en memoria, invalidación cuando otra instancia o escr
       const foundSecond = await storeFresh.findThreadBySession("ses_worker_cache_2");
       assert.ok(foundSecond);
       assert.equal(foundSecond.title, "Cache Thread 2");
-      assert.equal(readMock.mock.callCount(), 2);
+      assert.equal(stateReads(), 2);
 
       const projectBySecond = await storeFresh.findProjectBySession("ses_worker_cache_2");
       assert.equal(projectBySecond?.id, "proj_cache");
-      assert.equal(readMock.mock.callCount(), 2);
+      assert.equal(stateReads(), 2);
 
       // External direct write to state.json (outside ProjectStore, changing size/mtime) also invalidates cache.
       const externalState = {
@@ -719,7 +722,7 @@ test("3. store.ts: caché en memoria, invalidación cuando otra instancia o escr
       assert.equal(extThread.title, "External Thread");
       assert.equal((await storeFresh.findProjectBySession("ses_coord_ext"))?.id, "proj_ext");
       assert.equal(await storeFresh.findThreadBySession("ses_worker_cache_1"), undefined);
-      assert.equal(readMock.mock.callCount(), 3);
+      assert.equal(stateReads(), 3);
     } finally {
       readMock.mock.restore();
     }
@@ -1183,7 +1186,8 @@ test("6. index.ts eventos v0.7: autoEscalateTier en fallo y verifyCommand gate e
       harness.pushEvent({ type: "session.execution.failed", sessionID: "ses_esc" });
       await waitForCondition(async () => {
         const t = await store.getThread("thr_esc");
-        return t?.tier === "standard";
+        // The state is saved before the prompt goes out: wait for both.
+        return t?.tier === "standard" && harness.prompts.some((p) => p.sessionID === "ses_esc");
       });
 
       const escalated = await store.getThread("thr_esc");
@@ -1208,7 +1212,7 @@ test("6. index.ts eventos v0.7: autoEscalateTier en fallo y verifyCommand gate e
       harness.pushEvent({ type: "session.execution.succeeded", sessionID: "ses_verify" });
       await waitForCondition(async () => {
         const t = await store.getThread("thr_verify");
-        return t?.verifyAttempts === 1;
+        return t?.verifyAttempts === 1 && harness.prompts.some((p) => p.sessionID === "ses_verify");
       });
       let verified = await store.getThread("thr_verify");
       assert.equal(verified?.status, "working");

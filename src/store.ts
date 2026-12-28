@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { canonicalPath } from "./paths.ts";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
-import { acquireFileLock } from "./store-lock.ts";
+import { applyUpdatersToThreads, PendingSoftUpdates } from "./store-pending.ts";
+import { acquireFileLock, type FileLockOptions } from "./store-lock.ts";
 import type {
   ArtifactRecord,
   ContextItem,
@@ -41,9 +43,15 @@ const DEFAULT_STATE_PATH = path.join(os.homedir(), ".config", "opencode", "openc
 const writeChainsByPath = new Map<string, Promise<void>>();
 const writeEpochByPath = new Map<string, number>();
 
-function normalizeStoreKey(filePath: string): string {
+export function normalizeStoreKey(filePath: string): string {
   const resolved = path.resolve(filePath);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const canonical = canonicalPath(resolved);
+  const key = canonical === "" ? resolved : canonical;
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
+export interface ProjectStoreOptions {
+  readonly lock?: FileLockOptions;
 }
 
 function emptyState(): StoreFile {
@@ -227,12 +235,15 @@ export class ProjectStore {
   #cache: IndexedState | undefined = undefined;
   #cachedStamp: FileStamp | "enoent" | undefined = undefined;
   #cachedEpoch = -1;
-  readonly #pendingSoftThreads = new Map<string, ThreadRecord>();
+  readonly #pendingSoft = new PendingSoftUpdates();
+  readonly #lockOptions: FileLockOptions | undefined;
   #softFlushTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  #softFlushDelayMs = 500;
 
-  constructor(filePath: string = DEFAULT_STATE_PATH) {
+  constructor(filePath: string = DEFAULT_STATE_PATH, options: ProjectStoreOptions = {}) {
     this.#filePath = filePath;
     this.#chainKey = normalizeStoreKey(filePath);
+    this.#lockOptions = options.lock;
   }
 
   get filePath(): string {
@@ -252,27 +263,13 @@ export class ProjectStore {
   }
 
   #applyPendingSoft(indexed: IndexedState): IndexedState {
-    if (this.#pendingSoftThreads.size === 0) return indexed;
-    const threads: Record<string, ThreadRecord> = { ...indexed.state.threads };
-    let changed = false;
-    for (const [threadID, thread] of this.#pendingSoftThreads) {
-      if (threads[threadID] !== thread) {
-        threads[threadID] = thread;
-        changed = true;
-      }
-    }
-    if (!changed) return indexed;
-    return buildIndexedState({ version: 1, projects: indexed.state.projects, threads });
-  }
-
-  #applySoftToCache(thread: ThreadRecord): void {
-    const cache = this.#cache;
-    if (cache === undefined) return;
-    const threads: Record<string, ThreadRecord> = { ...cache.state.threads, [thread.id]: thread };
-    this.#cache = buildIndexedState({
+    if (this.#pendingSoft.size === 0) return indexed;
+    const applied = applyUpdatersToThreads(indexed.state.threads, this.#pendingSoft.snapshot());
+    if (!applied.changed) return indexed;
+    return buildIndexedState({
       version: 1,
-      projects: cache.state.projects,
-      threads,
+      projects: indexed.state.projects,
+      threads: applied.threads,
     });
   }
 
@@ -283,6 +280,7 @@ export class ProjectStore {
     }
     const delay =
       Number.isFinite(flushDelayMs) && flushDelayMs >= 0 ? Math.floor(flushDelayMs) : 500;
+    this.#softFlushDelayMs = delay;
     const timer = setTimeout(() => {
       this.#softFlushTimer = undefined;
       void this.#flushPendingSoft().catch(() => undefined);
@@ -296,13 +294,21 @@ export class ProjectStore {
       clearTimeout(this.#softFlushTimer);
       this.#softFlushTimer = undefined;
     }
-    if (this.#pendingSoftThreads.size === 0) return;
-    // The pending soft updates are drained and written inside #mutateDurable,
-    // so a background/timer flush is just an empty durable mutation.
-    await this.#mutateDurable(
-      () => false,
-      () => false,
-    );
+    if (this.#pendingSoft.size === 0) return;
+    try {
+      // The pending soft updaters are drained and written inside #mutateDurable,
+      // so a background/timer flush is just an empty durable mutation.
+      await this.#mutateDurable(
+        () => false,
+        () => false,
+      );
+    } catch (error) {
+      // Keep pending updaters in order and schedule another attempt.
+      if (this.#pendingSoft.size > 0 && this.#softFlushTimer === undefined) {
+        this.#scheduleSoftFlush(this.#softFlushDelayMs);
+      }
+      throw error;
+    }
   }
 
   async #readState(): Promise<IndexedState> {
@@ -451,29 +457,28 @@ export class ProjectStore {
     shouldWrite?: (result: T) => boolean,
   ): Promise<T> {
     const run = async (): Promise<T> => {
-      const releaseLock = await acquireFileLock(this.#filePath);
-      let drainedSoft: Map<string, ThreadRecord> | undefined;
-      let softChanged = false;
+      const releaseLock = await acquireFileLock(this.#filePath, this.#lockOptions);
+      const pendingSnapshot = this.#pendingSoft.snapshot();
       try {
         const currentIndexed = await this.#readBaseState();
         const current = currentIndexed.state;
+        const baseThreads: Record<string, ThreadRecord> = { ...current.threads };
+        let threads = baseThreads;
+        let softChanged = false;
+
+        // Re-apply pending soft updaters in order over the freshly read state so
+        // another process's durable writes are merged instead of overwritten.
+        if (pendingSnapshot.length > 0) {
+          const applied = applyUpdatersToThreads(baseThreads, pendingSnapshot);
+          threads = applied.threads;
+          softChanged = applied.changed;
+        }
+
         const draft: StoreFile = {
           version: 1,
           projects: { ...current.projects },
-          threads: { ...current.threads },
+          threads,
         };
-
-        // Merge any pending soft updates into this durable write so a tool burst
-        // followed by a durable transition persists in a single write (not two).
-        if (this.#pendingSoftThreads.size > 0) {
-          drainedSoft = new Map(this.#pendingSoftThreads);
-          this.#pendingSoftThreads.clear();
-          for (const [threadID, thread] of drainedSoft) {
-            if (draft.threads[threadID] === undefined) continue;
-            draft.threads[threadID] = thread;
-            softChanged = true;
-          }
-        }
 
         const result = fn(draft);
         if (softChanged || !shouldWrite || shouldWrite(result)) {
@@ -506,17 +511,10 @@ export class ProjectStore {
             }
           }
         }
+        // Only now (after a successful write or a successful no-op) are the
+        // snapshot updaters consumed; on failure they stay queued in order.
+        this.#pendingSoft.remove(pendingSnapshot);
         return result;
-      } catch (error) {
-        // A failed write must not drop the soft updates it drained.
-        if (drainedSoft !== undefined) {
-          for (const [threadID, thread] of drainedSoft) {
-            if (!this.#pendingSoftThreads.has(threadID)) {
-              this.#pendingSoftThreads.set(threadID, thread);
-            }
-          }
-        }
-        throw error;
       } finally {
         await releaseLock();
       }
@@ -698,8 +696,7 @@ export class ProjectStore {
     const next = updater(stripUndefinedJson(current));
     if (!next) return undefined;
     const clean = stripUndefinedJson(next);
-    this.#pendingSoftThreads.set(threadID, clean);
-    this.#applySoftToCache(clean);
+    this.#pendingSoft.enqueue(threadID, updater);
     this.#scheduleSoftFlush(flushDelayMs);
     return clean;
   }

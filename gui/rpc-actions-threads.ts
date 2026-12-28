@@ -3,12 +3,25 @@ import {
   deriveContextLabel,
   formatShortModelName,
   parseModelTiers,
-  resolveTargetPath,
 } from "./format";
+import { resolveTargetPath } from "./target-path";
 import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
 import { repliedFalseErrorMessage } from "./rpc-failure";
-import { threadActionBusyKey, type ThreadQuickAction } from "./thread-action-state";
+import {
+  collisionBusyKey,
+  isolationConfirmedByServer,
+  threadActionBusyKey,
+  type ThreadQuickAction,
+} from "./thread-action-state";
 import type { ArtifactRecord, ContextItem, ThreadRecord } from "./types";
+
+/** Threads the server refused to delete because their worktree holds uncommitted work. */
+function preservedThreadsSuffix(count: number): string {
+  if (count === 0) return "";
+  return count === 1
+    ? " · 1 conservado por cambios sin guardar en su worktree"
+    : ` · ${count} conservados por cambios sin guardar en sus worktrees`;
+}
 
 export function createThreadActions(ctx: RpcBridgeActionContext) {
   const {
@@ -242,55 +255,25 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
   function handleDeleteThread(thread: ThreadRecord, sessionId: string): void {
     if (state.deletingThreadId === thread.id) return;
     task.spawn(async () => {
-      const snap = maps.snapshotsByProject.get(thread.projectID);
-      const otherResolvedCount = snap
-        ? snap.threads.filter((item) => item.id !== thread.id && item.status === "resolved").length
-        : 0;
-      const canDeleteIndividually = otherResolvedCount === 0;
-      const confirmed = await Dialog.ConfirmAsync(
-        canDeleteIndividually
-          ? {
-              title: "Borrar hilo",
-              body: `Se eliminará "${thread.title}" y su sesión asociada. Esta acción no se puede deshacer.`,
-              confirmLabel: "Borrar hilo",
-              cancelLabel: "Cancelar",
-              destructive: true,
-            }
-          : {
-              title: "Archivar hilo como resuelto",
-              body: `Hay otros ${otherResolvedCount} hilos resueltos en el proyecto. "${thread.title}" se marcará como resuelto para no borrar los demás; luego podrás eliminar todos los resueltos juntos desde la lista de hilos.`,
-              confirmLabel: "Marcar como resuelto",
-              cancelLabel: "Cancelar",
-            },
-      );
+      if (state.deletingThreadId === thread.id) return;
+      const confirmed = await Dialog.ConfirmAsync({
+        title: "Borrar hilo",
+        body: `Se eliminará "${thread.title}" y su sesión asociada. Esta acción no se puede deshacer.`,
+        confirmLabel: "Borrar hilo",
+        cancelLabel: "Cancelar",
+        destructive: true,
+      });
       if (!confirmed) return;
+      if (state.deletingThreadId === thread.id) return;
       state.deletingThreadId = thread.id;
       signals.panel();
       try {
         if (thread.status === "working") {
           await Server.RpcAsync<unknown>("projects", "stopThread", { threadID: thread.id });
         }
-        const resolveRes = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
-          threadID: thread.id,
-          status: "resolved",
-          subtitle: canDeleteIndividually ? "Eliminado" : "Resuelto",
-        });
-        if (!resolveRes.ok) {
-          reportRpcFailure(resolveRes, "No se pudo actualizar el estado del hilo");
-          return;
-        }
-        if (maps.selectedThreadByProject.get(thread.projectID) === thread.id) {
-          maps.selectedThreadByProject.delete(thread.projectID);
-        }
-        if (state.selectedThreadId === thread.id) state.selectedThreadId = null;
-        if (!canDeleteIndividually) {
-          toastOk("Hilo marcado como resuelto");
-          refreshAll(sessionId);
-          return;
-        }
         const res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
           projectID: thread.projectID,
-          statuses: ["resolved"],
+          threadIDs: [thread.id],
           mode: "delete",
           removeSessions: true,
         });
@@ -298,6 +281,22 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           reportRpcFailure(res, "No se pudo borrar el hilo");
           return;
         }
+        const payload = unwrapRpc(res.json);
+        const returnedThreadIDs = getArray(payload, "threadIDs") ?? [];
+        if (!returnedThreadIDs.includes(thread.id)) {
+          const preserved = getArray(payload, "preservedThreadIDs")?.includes(thread.id) === true;
+          toastError(
+            preserved
+              ? "El hilo se conserva: su worktree tiene cambios sin guardar. Haz commit o descártalos y vuelve a borrarlo."
+              : "No se pudo confirmar el borrado del hilo",
+          );
+          refreshAll(sessionId);
+          return;
+        }
+        if (maps.selectedThreadByProject.get(thread.projectID) === thread.id) {
+          maps.selectedThreadByProject.delete(thread.projectID);
+        }
+        if (state.selectedThreadId === thread.id) state.selectedThreadId = null;
         maps.timelinesByThread.delete(thread.id);
         maps.lastKnownThreadStatuses.delete(thread.id);
         callbacks.releaseThreadDiff(thread.sessionID);
@@ -568,6 +567,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
   function handleDeleteResolved(projectID: string, resolvedCount: number, sessionId?: string): void {
     if (state.cleaningMode !== null) return;
     task.spawn(async () => {
+      if (state.cleaningMode !== null) return;
       const confirmed = await Dialog.ConfirmAsync({
         title: "Borrar hilos resueltos",
         body:
@@ -579,6 +579,15 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
         destructive: true,
       });
       if (!confirmed) return;
+      const freshSnap = maps.snapshotsByProject.get(projectID);
+      const freshResolved = freshSnap
+        ? freshSnap.threads.filter((thread) => thread.status === "resolved").length
+        : resolvedCount;
+      if (freshResolved === 0) {
+        toastOk("No hay hilos resueltos que borrar");
+        return;
+      }
+      if (state.cleaningMode !== null) return;
       state.cleaningMode = "resolved";
       signals.panel();
       try {
@@ -592,11 +601,13 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
           reportRpcFailure(res, "No se pudieron borrar los hilos resueltos");
           return;
         }
-        const affected = getNumber(unwrapRpc(res.json), "affected");
+        const payload = unwrapRpc(res.json);
+        const affected = getNumber(payload, "affected");
         toastOk(
-          affected !== undefined
+          (affected !== undefined
             ? `${affected} ${affected === 1 ? "hilo resuelto eliminado" : "hilos resueltos eliminados"}`
-            : "Hilos resueltos eliminados",
+            : "Hilos resueltos eliminados") +
+            preservedThreadsSuffix(getArray(payload, "preservedThreadIDs")?.length ?? 0),
         );
         refreshAll(sessionId);
       } finally {
@@ -783,24 +794,41 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
     action: "wait" | "isolate" | "dismiss",
     otherThreadID?: string,
   ): void {
+    const busyKey = collisionBusyKey(threadID, action);
+    if (maps.pendingPermissionBusy.has(busyKey)) return;
+    maps.pendingPermissionBusy.add(busyKey);
+    signals.panel();
+    signals.timeline();
     task.spawn(async () => {
-      const res = await Server.RpcAsync<unknown>("projects", "resolveCollision", {
-        threadID,
-        action,
-        ...(otherThreadID ? { otherThreadID } : {}),
-      });
-      if (!res.ok) {
-        reportRpcFailure(res, "No se pudo resolver la colisión");
-        return;
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "resolveCollision", {
+          threadID,
+          action,
+          ...(otherThreadID ? { otherThreadID } : {}),
+        });
+        if (!res.ok) {
+          reportRpcFailure(res, "No se pudo resolver la colisión");
+          return;
+        }
+        const rawThread = getProp(unwrapRpc(res.json), "thread");
+        if (rawThread) applyThreadFromJson(threadID, res.json);
+        if (action === "wait") {
+          toastOk("Hilo en cola esperando al hermano");
+        } else if (action === "isolate") {
+          if (isolationConfirmedByServer(rawThread)) {
+            toastOk("Hilo aislado en worktree");
+          } else {
+            toastError("El servidor no confirmó el aislamiento en worktree");
+          }
+        } else {
+          toastOk("Aviso de colisión ignorado");
+        }
+        refreshAll(Sessions.Routed()?.id);
+      } finally {
+        maps.pendingPermissionBusy.delete(busyKey);
+        signals.panel();
+        signals.timeline();
       }
-      toastOk(
-        action === "wait"
-          ? "Hilo en cola esperando al hermano"
-          : action === "isolate"
-            ? "Colisión marcada para aislar en worktree"
-            : "Aviso de colisión ignorado",
-      );
-      refreshAll(Sessions.Routed()?.id);
     });
   }
 

@@ -116,13 +116,13 @@ test("v0.12.1-e H4: redactSensitiveText covers PEM, URL credentials, Cookie/Set-
       label: "Bare URL with userinfo",
       input: "curl https://svc:fakeurlpass@api.example.invalid/v1",
       forbidden: ["fakeurlpass"],
-      expected: "curl https://svc:[REDACTED]@api.example.invalid/v1",
+      expected: "curl https://[REDACTED]@api.example.invalid/v1",
     },
     {
       label: "URL with empty username",
       input: "redis://:fakeemptypw@localhost:6379/0",
       forbidden: ["fakeemptypw"],
-      expected: "redis://:[REDACTED]@localhost:6379/0",
+      expected: "redis://[REDACTED]@localhost:6379/0",
     },
     {
       label: "Cookie header",
@@ -152,7 +152,7 @@ test("v0.12.1-e H4: redactSensitiveText covers PEM, URL credentials, Cookie/Set-
       label: "Authorization Basic header",
       input: "Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=",
       forbidden: ["ZmFrZXVzZXI6ZmFrZXBhc3M="],
-      expected: "Authorization: Basic [REDACTED]",
+      expected: "Authorization: [REDACTED]",
     },
     {
       label: "JSON Authorization Basic header",
@@ -193,11 +193,11 @@ test("v0.12.1-e H4: redactSensitiveText preserves <worker-data> tags and normal 
     ],
     [
       "<worker-data>Authorization: Basic ZmFrZVRva2Vu</worker-data>",
-      "<worker-data>Authorization: Basic [REDACTED]</worker-data>",
+      "<worker-data>Authorization: [REDACTED]</worker-data>",
     ],
     [
       "<worker-data>https://svc:fakepw@api.example.invalid/v1</worker-data>",
-      "<worker-data>https://svc:[REDACTED]@api.example.invalid/v1</worker-data>",
+      "<worker-data>https://[REDACTED]@api.example.invalid/v1</worker-data>",
     ],
     [
       "<worker-data>-----BEGIN PRIVATE KEY-----\nfakekeydata\n-----END PRIVATE KEY-----</worker-data>",
@@ -452,9 +452,8 @@ test("v0.12.1-e H4: buildProjectHandoffMarkdown redacts new secret formats", () 
   assert.equal(md.includes("fakehandoffpem"), false);
   assert.equal(md.includes("fakehandoffurl"), false);
   assert.equal(md.includes("DATABASE_URL=[REDACTED]"), true);
-  assert.equal(md.includes("Authorization: Basic [REDACTED]"), true);
-  assert.equal(md.includes("Cookie: [REDACTED]"), true);
-  assert.equal(md.includes("https://svc:[REDACTED]@api.example.invalid/v1"), true);
+  assert.equal(md.includes("Authorization: [REDACTED]"), true);
+  assert.equal(md.includes("https://[REDACTED]@api.example.invalid/v1"), true);
 });
 
 test("v0.12.1 E: una clave PEM cortada antes de END también se redacta", () => {

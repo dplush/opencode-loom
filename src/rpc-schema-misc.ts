@@ -185,6 +185,20 @@ export const miscMethodSchemas = defineSchema({
       required: ["deleted"],
       additionalProperties: false,
     },
+    errors: {
+      invalid_input: {
+        type: "object",
+        properties: { reason: { type: "string" } },
+        required: ["reason"],
+        additionalProperties: false,
+      },
+      unavailable: {
+        type: "object",
+        properties: { reason: { type: "string" } },
+        required: ["reason"],
+        additionalProperties: false,
+      },
+    },
   },
   getWorkspaceOverview: {
     input: emptyInputSchema,

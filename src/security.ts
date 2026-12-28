@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { canonicalPath } from "./paths.ts";
 import type { ProjectRecord, ThreadStatus } from "./types.ts";
 
 export type SafePathResult = { readonly resolvedPath: string } | { readonly error: string };
@@ -133,7 +134,38 @@ export async function resolveSafeArtifactPath(
   const candidatePath = isAbs ? path.resolve(trimmedRaw) : path.resolve(baseDir, trimmedRaw);
 
   if (!isPathInside(baseDir, candidatePath)) {
-    return { error: "Artifact path resolves outside the project directory." };
+    let canonicalBase: string;
+    try {
+      canonicalBase = await resolveWithExistingAncestor(baseDir);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { error: `Failed to resolve project directory: ${reason}` };
+    }
+
+    let canonicalCandidate: string;
+    try {
+      canonicalCandidate = await fs.realpath(candidatePath);
+    } catch (error) {
+      if (!isEnoentError(error)) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { error: `Failed to resolve artifact path: ${reason}` };
+      }
+      try {
+        canonicalCandidate = await resolveWithExistingAncestor(candidatePath);
+      } catch (parentError) {
+        const reason = parentError instanceof Error ? parentError.message : String(parentError);
+        return { error: `Failed to resolve artifact parent directory: ${reason}` };
+      }
+    }
+
+    if (
+      !isPathInside(
+        canonicalPath(canonicalBase),
+        canonicalPath(canonicalCandidate),
+      )
+    ) {
+      return { error: "Artifact path resolves outside the project directory." };
+    }
   }
 
   let realBase: string;
@@ -160,7 +192,12 @@ export async function resolveSafeArtifactPath(
     }
   }
 
-  if (!isPathInside(realBase, realCandidate)) {
+  if (
+    !isPathInside(
+      canonicalPath(realBase),
+      canonicalPath(realCandidate),
+    )
+  ) {
     return { error: "Artifact path escapes the project directory via symlink." };
   }
 
@@ -169,21 +206,16 @@ export async function resolveSafeArtifactPath(
 
 // Secret-like variable names. The keyword is allowed anywhere in the name
 // (not just as a suffix), so AWS_ACCESS_KEY_ID, SECRET_KEY_BASE and
-// GITHUB_TOKEN_ENV are redacted too (F4). Both variants are case-insensitive.
-const SECRET_NAME_KEYWORDS =
-  "(?:CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGODB_URI|MONGO_URI|REFRESH_TOKEN|CLIENT_SECRET|CLIENT_ID|PRIVATE_KEY|ACCESS_TOKEN|ACCESS_KEY|AUTH_TOKEN|SECRET_KEY|SIGNING_KEY|API_KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN)";
-
-const SECRET_NAME_PATTERN = `[A-Za-z0-9_]*${SECRET_NAME_KEYWORDS}[A-Za-z0-9_]*`;
-
-const ENV_ASSIGNMENT_REGEX = new RegExp(
-  `\\b(${SECRET_NAME_PATTERN})([ \\t]*=(?![=>])[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|(?:(?!<\\/?worker-data\\b)[^\\s\\r\\n\`])+)`,
-  "gi",
-);
-
-const ENV_COLON_REGEX = new RegExp(
-  `\\b(${SECRET_NAME_PATTERN})([ \\t]*:(?!:)[ \\t]*)(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'|\`[^\`\\r\\n]*\`|(?:(?!<\\/?worker-data\\b)[^\\s\\r\\n\`,}])+)`,
-  "gi",
-);
+// GITHUB_TOKEN_ENV are redacted too (F4). Hyphens are accepted as separators
+// (X-Api-Key) and bare PASS must be a whole word (DB_PASS, not compass).
+// Name quantifiers are bounded and anchored to token starts, preventing
+// catastrophic backtracking on long inputs.
+const ENV_ASSIGNMENT_REGEX =
+  /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,128}(?:CONNECTION[_-]?STRING|DATABASE[_-]?URL|REDIS[_-]?URL|MONGO(?:DB)?[_-]?URI|SIGNING[_-]?KEY|REFRESH[_-]?TOKEN|CLIENT[_-]?SECRET|CLIENT[_-]?ID|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|ACCESS[_-]?KEY|AUTH[_-]?TOKEN|AUTHORIZATION|SECRET[_-]?KEY|API[_-]?KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN|(?<![A-Za-z])PASS(?![A-Za-z]))[A-Za-z0-9_-]{0,128})([ \t]*=(?![=>])[ \t]*)((?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|`(?:[^`\\\r\n]|\\[^\r\n])*`|(?:(?!<\/?worker-data\b)[^\s\r\n`])+))/gi;
+const ENV_COLON_REGEX =
+  /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,128}(?:CONNECTION[_-]?STRING|DATABASE[_-]?URL|REDIS[_-]?URL|MONGO(?:DB)?[_-]?URI|SIGNING[_-]?KEY|REFRESH[_-]?TOKEN|CLIENT[_-]?SECRET|CLIENT[_-]?ID|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|ACCESS[_-]?KEY|AUTH[_-]?TOKEN|AUTHORIZATION|SECRET[_-]?KEY|API[_-]?KEY|PASSWORD|PASSWD|SECRET|TOKEN|JWT|DSN|(?<![A-Za-z])PASS(?![A-Za-z]))[A-Za-z0-9_-]{0,128})([ \t]*:(?!:)[ \t]*)((?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|`(?:[^`\\\r\n]|\\[^\r\n])*`|(?:(?!<\/?worker-data\b)[^\s\r\n`,}])+))/gi;
+const AUTHORIZATION_HEADER_REGEX = /\b(Authorization)([ \t]*:[ \t]*)((?:(?!<\/?worker-data\b)[^\r\n])+)/gi;
+const URL_CREDENTIALS_REGEX = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)([^\s/@:]*):([^\s/@]+)@/g;
 
 const PEM_BEGIN_REGEX = /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?)-----/g;
 
@@ -191,14 +223,58 @@ const PEM_BEGIN_REGEX = /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?)-----
 const TRUNCATED_PEM_REGEX =
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\r|\\n)+[A-Za-z0-9+/=]{16,})+/g;
 
-const URL_CREDENTIALS_REGEX =
-  /\b([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@\s/?#<>"'`]*:)([^@\s/?#<>"'`]+)(@)/gi;
-
+// JSON-quoted header names ("Authorization": "Basic ...") do not match the plain header rule.
 const AUTHORIZATION_BASIC_REGEX =
   /\b(Authorization["']?[ \t]*[:=][ \t]*["']?Basic)[ \t]+[A-Za-z0-9+/=_-]{4,}/gi;
 
 const COOKIE_HEADER_REGEX =
   /\b((?:Set-)?Cookie["']?[ \t]*:[ \t]*)(?:"[^"\r\n=]*=[^"\r\n]*"|'[^'\r\n=]*=[^'\r\n]*'|[^\s\r\n"'`<=;]+=(?:(?!<\/?worker-data\b)[^\r\n"'`])*)/gi;
+
+const TYPE_WORDS = new Set<string>([
+  "string",
+  "number",
+  "boolean",
+  "any",
+  "unknown",
+  "void",
+  "never",
+  "object",
+  "bigint",
+  "symbol",
+  "undefined",
+  "null",
+  "true",
+  "false",
+]);
+
+const TOKEN_COUNT_NAME_REGEX =
+  /^(?:max|min|total|limit|count|num|number|average|avg)[a-z_-]*tokens?$|^tokens?[_-](?:limit|count|budget|max)$/;
+
+function isBenignColonValue(name: string, value: string): boolean {
+  if (value.startsWith('"') || value.startsWith("'") || value.startsWith("`")) {
+    return false;
+  }
+  const trimmed = value.replace(/[;,.)]+$/, "");
+  if (TYPE_WORDS.has(trimmed.toLowerCase())) return true;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return TOKEN_COUNT_NAME_REGEX.test(name.toLowerCase());
+  }
+  return false;
+}
+
+function redactAssignment(_match: string, name: string, separator: string): string {
+  return `${name}${separator}[REDACTED]`;
+}
+
+function redactColon(
+  match: string,
+  name: string,
+  separator: string,
+  value: string,
+): string {
+  if (isBenignColonValue(name, value)) return match;
+  return `${name}${separator}[REDACTED]`;
+}
 
 const BEARER_TOKEN_REGEX =
   /\b(Bearer)[ \t]+(?=[A-Za-z0-9._~+/-]*[0-9._+/=-]|[A-Za-z0-9._~+/-]{16,})[A-Za-z0-9._~+/-]+=*/gi;
@@ -206,6 +282,8 @@ const BEARER_TOKEN_REGEX =
 const GITHUB_TOKEN_REGEX = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{6,}\b/g;
 const GITHUB_PAT_REGEX = /\bgithub_pat_[A-Za-z0-9_]{6,}\b/g;
 const SK_TOKEN_REGEX = /(?<![A-Za-z0-9_-])sk-(?:ant-[A-Za-z0-9_-]{6,}|[A-Za-z0-9_-]{8,})/g;
+const STRIPE_SECRET_KEY_REGEX = /\bsk_(?:live|test)_[A-Za-z0-9_-]{6,}/g;
+const GITLAB_TOKEN_REGEX = /\bglpat-[A-Za-z0-9_-]{6,}/g;
 const GOOGLE_API_KEY_REGEX = /\bAIza[A-Za-z0-9_-]{6,}\b/g;
 const SLACK_TOKEN_REGEX = /\bxox[bpars]-[A-Za-z0-9-]{6,}\b/g;
 
@@ -253,13 +331,16 @@ export function redactSensitiveText(text: string): string {
     .replace(TRUNCATED_PEM_REGEX, "[REDACTED]")
     .replace(AUTHORIZATION_BASIC_REGEX, "$1 [REDACTED]")
     .replace(COOKIE_HEADER_REGEX, "$1[REDACTED]")
-    .replace(URL_CREDENTIALS_REGEX, "$1$2[REDACTED]$4")
-    .replace(ENV_ASSIGNMENT_REGEX, "$1$2[REDACTED]")
-    .replace(ENV_COLON_REGEX, "$1$2[REDACTED]")
+    .replace(AUTHORIZATION_HEADER_REGEX, "$1$2[REDACTED]")
+    .replace(URL_CREDENTIALS_REGEX, "$1[REDACTED]@")
+    .replace(ENV_ASSIGNMENT_REGEX, redactAssignment)
+    .replace(ENV_COLON_REGEX, redactColon)
     .replace(BEARER_TOKEN_REGEX, "$1 [REDACTED]")
     .replace(GITHUB_TOKEN_REGEX, "[REDACTED]")
     .replace(GITHUB_PAT_REGEX, "[REDACTED]")
     .replace(SK_TOKEN_REGEX, "[REDACTED]")
+    .replace(STRIPE_SECRET_KEY_REGEX, "[REDACTED]")
+    .replace(GITLAB_TOKEN_REGEX, "[REDACTED]")
     .replace(GOOGLE_API_KEY_REGEX, "[REDACTED]")
     .replace(SLACK_TOKEN_REGEX, "[REDACTED]")
     .replace(WIN_USER_PATH_REGEX, "<home>")

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeOptionalText } from "./forms.ts";
+import { canonicalPath } from "./paths.ts";
 import { deriveThreadTransitionFromPr } from "./pr-watcher.ts";
 import {
   belongsToProject,
@@ -91,7 +92,7 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
     icon?: string;
     color?: string;
   }) => {
-    const directory = input.directory?.trim() || ctx.location.directory;
+    const directory = canonicalPath(input.directory?.trim() || ctx.location.directory);
     const icon = normalizeOptionalText(input.icon);
     const color = normalizeOptionalText(input.color);
     const coordinator = await ctx.session.create({

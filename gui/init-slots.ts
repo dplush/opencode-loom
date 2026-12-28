@@ -3,6 +3,7 @@ import { renderArtifactPreview } from "./artifact-viewer";
 import { TEXT_FAINT } from "./constants";
 import { renderAutomationsTab, renderContextTab, type ContextViewCallbacks } from "./context-view";
 import {
+  automationsDigest,
   automationsTabKey,
   contextTabKey,
   homeProjectsDigest,
@@ -373,9 +374,7 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
       const selectedThread = snap && activeSelectedId ? (snap.threads.find((t) => t.id === activeSelectedId) ?? null) : null;
       const filterText = filterEditor.Text();
       const autoState = snap && state.activeTab === "automations" ? maps.automationsByProject.get(snap.project.id) : undefined;
-      const autoKey = autoState
-        ? `${autoState.loading}:${autoState.loaded}:${autoState.disabled}:${autoState.items.length}:${autoState.error ?? ""}`
-        : "";
+      const autoKey = autoState ? automationsDigest(autoState) : "";
       const previewKey = state.artifactPreview
         ? `${state.artifactPreviewRevision}:${state.artifactPreview.artifact.id}:${state.artifactPreview.loading}:${state.artifactPreview.missing}:${state.artifactPreview.error ?? ""}`
         : "none";

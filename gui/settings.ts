@@ -7,63 +7,24 @@ import {
 } from "./input-limits";
 import { formatModelRef } from "./parsers-common";
 import { isSettingsDraftDirty } from "./settings-dirty";
+import { buildUsageChartData } from "./settings-usage";
+import {
+  renderCrossProjectPermissionsSection,
+  renderVerifyPendingSection,
+} from "./settings-sections";
+import { confirmVerifyCommandForApp, revokeCrossProjectPermissionsForApp } from "./settings-verify";
+import {
+  isVerifyCommandPending,
+  readCrossProjectPermissionLists,
+  readSavedVerifyCommand,
+} from "./settings-verify-state";
 import { renderProjectAppearancePicker } from "./sidebar";
 import type {
   ProjectNotificationSetting,
   ProjectSettingFieldPatch,
   ProjectSnapshot,
-  ProjectUsageSummary,
   ProjectsApp,
 } from "./types";
-
-function shortenChartLabel(label: string, maxLen = 18): string {
-  const trimmed = label.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen - 1)}…`;
-}
-
-function buildUsageChartData(
-  usage: ProjectUsageSummary,
-  snap: ProjectSnapshot,
-): { labels: string[]; values: number[]; tierSummary: string } {
-  const tierByThreadId = new Map<string, string>();
-  for (const thread of snap.threads) {
-    if (thread.tier) tierByThreadId.set(thread.id, thread.tier);
-  }
-
-  const labels: string[] = [];
-  const values: number[] = [];
-  const tokensByTier: Record<string, number> = { fast: 0, standard: 0, heavy: 0 };
-
-  if (usage.coordinatorTokens > 0) {
-    labels.push("Coordinador");
-    values.push(Math.max(0, Math.round(usage.coordinatorTokens)));
-  }
-
-  const sortedThreads = [...usage.threads].sort((a, b) => b.totalTokens - a.totalTokens);
-  for (const entry of sortedThreads) {
-    const tier = tierByThreadId.get(entry.threadID);
-    if (tier && (tier === "fast" || tier === "standard" || tier === "heavy")) {
-      tokensByTier[tier] = (tokensByTier[tier] ?? 0) + Math.max(0, Math.round(entry.totalTokens));
-    }
-  }
-
-  const topThreads = sortedThreads.slice(0, 10);
-  for (const entry of topThreads) {
-    const tier = tierByThreadId.get(entry.threadID);
-    const shortName = shortenChartLabel(entry.title, tier ? 13 : 18);
-    const tierTag = tier === "fast" ? "F" : tier === "standard" ? "S" : tier === "heavy" ? "H" : "";
-    labels.push(tierTag ? `${shortName} (${tierTag})` : shortName);
-    values.push(Math.max(0, Math.round(entry.totalTokens)));
-  }
-
-  const tierParts: string[] = [];
-  if ((tokensByTier.fast ?? 0) > 0) tierParts.push(`fast: ${formatTokens(tokensByTier.fast ?? 0)}`);
-  if ((tokensByTier.standard ?? 0) > 0) tierParts.push(`standard: ${formatTokens(tokensByTier.standard ?? 0)}`);
-  if ((tokensByTier.heavy ?? 0) > 0) tierParts.push(`heavy: ${formatTokens(tokensByTier.heavy ?? 0)}`);
-
-  return { labels, values, tierSummary: tierParts.join(" · ") };
-}
 
 export interface ProjectSettingsOptions {
   maxConcurrentEditor?: Editor;
@@ -99,6 +60,8 @@ export function registerProjectSettingsDialog(
   const getThreadStartMode = options?.getThreadStartMode;
   const getProjectIcon = options?.getProjectIcon;
   const getProjectColor = options?.getProjectColor;
+  let confirmingVerifyCommand = false;
+  let revokingCrossProjectPermissions = false;
   void options?.setProjectIcon;
   void options?.setProjectColor;
   void options?.setNotifications;
@@ -172,6 +135,11 @@ export function registerProjectSettingsDialog(
           const applyPatch = (patch: ProjectSettingFieldPatch): void => {
             app.applyProjectSettingPatch?.(snap.project.id, patch);
           };
+          const savedVerifyCommand = readSavedVerifyCommand(snap.project);
+          const verifyCommandPending = isVerifyCommandPending(snap.project);
+          const crossProjectPermissions = readCrossProjectPermissionLists(snap.project);
+          const crossPermissionCount =
+            crossProjectPermissions.read.length + crossProjectPermissions.manage.length;
 
           const savedTiers = parseModelTiers(snap.project.modelTiers);
           const unsavedDraft = {
@@ -299,6 +267,28 @@ export function registerProjectSettingsDialog(
                       applyPatch({ allowExternalAccess: Boolean(ev.checked) });
                     }),
                   }),
+                  ...(crossPermissionCount > 0
+                    ? [
+                        renderCrossProjectPermissionsSection(view, {
+                          permissions: crossProjectPermissions,
+                          count: crossPermissionCount,
+                          busy: revokingCrossProjectPermissions,
+                          onRevoke: () => {
+                            if (revokingCrossProjectPermissions) return;
+                            task.spawn(async () => {
+                              revokingCrossProjectPermissions = true;
+                              app.notifyChanged();
+                              try {
+                                await revokeCrossProjectPermissionsForApp(app, snap.project.id);
+                              } finally {
+                                revokingCrossProjectPermissions = false;
+                                app.notifyChanged();
+                              }
+                            });
+                          },
+                        }),
+                      ]
+                    : []),
                   ...(getThreadStartMode
                     ? [
                         ui.col({ w: "full", gap: 4 }, [
@@ -540,6 +530,31 @@ export function registerProjectSettingsDialog(
                           "Comando que los hilos ejecutarán para validar cambios antes de marcar la tarea como lista.",
                           TEXT_FAINT,
                         ),
+                        ...(verifyCommandPending
+                          ? [
+                              renderVerifyPendingSection(view, {
+                                command: savedVerifyCommand,
+                                busy: confirmingVerifyCommand,
+                                onConfirm: () => {
+                                  if (confirmingVerifyCommand) return;
+                                  task.spawn(async () => {
+                                    confirmingVerifyCommand = true;
+                                    app.notifyChanged();
+                                    try {
+                                      await confirmVerifyCommandForApp(
+                                        app,
+                                        snap.project.id,
+                                        savedVerifyCommand,
+                                      );
+                                    } finally {
+                                      confirmingVerifyCommand = false;
+                                      app.notifyChanged();
+                                    }
+                                  });
+                                },
+                              }),
+                            ]
+                          : []),
                       ]),
                     ]
                   : []),

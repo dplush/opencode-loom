@@ -1,6 +1,10 @@
-import type { ModelTiersConfig } from "./types";
-
 export type ProjectTemplateId = "blank" | "code-repo" | "monorepo" | "research";
+
+export interface TemplateModelTiers {
+  fast?: string;
+  standard?: string;
+  heavy?: string;
+}
 
 export interface ProjectTemplate {
   id: ProjectTemplateId;
@@ -8,7 +12,47 @@ export interface ProjectTemplate {
   description: string;
   goal?: string;
   instructions: string;
-  modelTiers?: ModelTiersConfig;
+  modelTiers?: TemplateModelTiers;
+}
+
+export interface CatalogModelLike {
+  readonly providerId: string;
+  readonly modelId: string;
+}
+
+export interface SkippedModelTier {
+  readonly tier: "fast" | "standard" | "heavy";
+  readonly model: string;
+}
+
+export interface AvailableModelTiers {
+  readonly tiers: TemplateModelTiers;
+  readonly skipped: SkippedModelTier[];
+}
+
+function baseModelRef(ref: string): string {
+  const hashIdx = ref.indexOf("#");
+  return (hashIdx >= 0 ? ref.slice(0, hashIdx) : ref).trim();
+}
+
+// Applies each template tier only when its model is present in the host
+// catalog; unavailable tiers stay unset and are reported back to the caller.
+export function filterAvailableModelTiers(
+  tiers: TemplateModelTiers | undefined,
+  catalog: readonly CatalogModelLike[],
+): AvailableModelTiers {
+  if (!tiers) return { tiers: {}, skipped: [] };
+  const available = new Set(catalog.map((entry) => `${entry.providerId}/${entry.modelId}`));
+  const next: TemplateModelTiers = {};
+  const skipped: SkippedModelTier[] = [];
+  const tierNames: Array<"fast" | "standard" | "heavy"> = ["fast", "standard", "heavy"];
+  for (const tier of tierNames) {
+    const model = tiers[tier];
+    if (!model) continue;
+    if (available.has(baseModelRef(model))) next[tier] = model;
+    else skipped.push({ tier, model });
+  }
+  return { tiers: next, skipped };
 }
 
 export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [

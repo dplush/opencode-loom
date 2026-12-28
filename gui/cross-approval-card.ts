@@ -64,6 +64,18 @@ function manageActionLabel(action: string | undefined): string {
   return "gestionar";
 }
 
+// Describes exactly what "always" persists: one origin, one target and one kind of
+// permission. The manage permission covers every manage action, not only this one.
+function alwaysScopeHelp(approval: CrossProjectApprovalInfo): string {
+  const scope =
+    approval.kind === "message"
+      ? "enviar mensajes"
+      : approval.kind === "read"
+        ? "leer"
+        : "gestionar hilos (detener, renombrar, resolver y reabrir)";
+  return `"Permitir siempre" autoriza solo a "${approval.sourceProjectName}" a ${scope} en "${approval.targetProjectName}", sin volver a preguntar.`;
+}
+
 function approvalBody(approval: CrossProjectApprovalInfo): string {
   if (approval.kind === "message") {
     return approval.message ?? "";
@@ -162,6 +174,11 @@ export function renderCrossApprovalCard(
           ),
         }),
       ]),
+      ui.text(alwaysScopeHelp(approval), {
+        size: 10,
+        color: "text-weak",
+        wrap: true,
+      }),
     ],
   );
 }

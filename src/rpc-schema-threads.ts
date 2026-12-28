@@ -273,6 +273,7 @@ export const threadMethodSchemas = defineSchema({
       properties: {
         projectID: { type: "string" },
         statuses: { type: "array", items: { type: "string" } },
+        threadIDs: { type: "array", items: { type: "string" } },
         mode: { type: "string", enum: ["resolve", "delete"] },
         olderThanHours: { type: "number" },
         removeSessions: { type: "boolean" },
@@ -285,6 +286,7 @@ export const threadMethodSchemas = defineSchema({
       properties: {
         affected: { type: "number" },
         threadIDs: { type: "array", items: { type: "string" } },
+        preservedThreadIDs: { type: "array", items: { type: "string" } },
       },
       required: ["affected", "threadIDs"],
       additionalProperties: false,

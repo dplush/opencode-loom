@@ -2,6 +2,15 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.13.2] - 2026-12-28
+
+### Added
+- **Model dropdowns:** project settings pick the Coordinator, thread and tier models from provider, model and effort dropdowns instead of typed text. Effort lists only the levels each model supports, and a saved model that left the catalog stays visible as unavailable.
+- **Thread effort:** the thread model menu has an effort submenu.
+
+### Fixed
+- Changing a thread's model keeps its effort level when the new model supports it.
+
 ## [0.13.1] - 2026-12-28
 
 ### Fixed

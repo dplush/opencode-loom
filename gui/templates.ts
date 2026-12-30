@@ -1,3 +1,5 @@
+import { t, type Translator } from "./i18n.ts";
+
 export type ProjectTemplateId = "blank" | "code-repo" | "monorepo" | "research";
 
 export interface TemplateModelTiers {
@@ -53,6 +55,18 @@ export function filterAvailableModelTiers(
     else skipped.push({ tier, model });
   }
   return { tiers: next, skipped };
+}
+
+// Display-only localisation for `label` / `description`. The raw
+// `PROJECT_TEMPLATES` entries keep their Spanish `label` / `description` as
+// the translator-less fallback, and their `goal` / `instructions` (persisted
+// and fed to agents) are never translated or routed through the catalogs.
+export function templateLabel(template: ProjectTemplate, translator?: Translator): string {
+  return translator ? t(translator, `templates.${template.id}.label`) : template.label;
+}
+
+export function templateDescription(template: ProjectTemplate, translator?: Translator): string {
+  return translator ? t(translator, `templates.${template.id}.description`) : template.description;
 }
 
 export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [

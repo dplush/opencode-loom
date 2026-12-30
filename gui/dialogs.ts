@@ -5,7 +5,12 @@ import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc 
 import { t, localeId } from "./i18n";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
-import { filterAvailableModelTiers, PROJECT_TEMPLATES } from "./templates";
+import {
+  filterAvailableModelTiers,
+  PROJECT_TEMPLATES,
+  templateDescription,
+  templateLabel,
+} from "./templates";
 import type { ProjectSnapshot } from "./types";
 
 export interface ProjectDialogsDeps {
@@ -230,10 +235,10 @@ export function registerProjectDialogsAndMenus(
                     const isSelected = state.selectedTemplateId === tpl.id;
                     return ui.button({
                       key: `new-project-tpl-${tpl.id}`,
-                      text: tpl.label,
+                      text: templateLabel(tpl, I18n),
                       size: "small",
                       variant: isSelected ? "primary" : "outline",
-                      help: tpl.description,
+                      help: templateDescription(tpl, I18n),
                       onPress: view.Handler(() => {
                         state.selectedTemplateId = tpl.id;
                         instructionsEditor.SetText(tpl.instructions);
@@ -253,8 +258,10 @@ export function registerProjectDialogsAndMenus(
                   ? [
                       ui.text(
                         activeTemplate.modelTiers
-                          ? t(I18n, "dialogs.includesSuggestedTiers", { description: activeTemplate.description })
-                          : activeTemplate.description,
+                          ? t(I18n, "dialogs.includesSuggestedTiers", {
+                              description: templateDescription(activeTemplate, I18n),
+                            })
+                          : templateDescription(activeTemplate, I18n),
                         TEXT_FAINT,
                       ),
                     ]

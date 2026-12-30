@@ -1,5 +1,6 @@
-// GUI-only i18n plumbing. Display strings only: agent-facing templates,
-// sentinels and internal detection are never routed through here.
+// GUI-only i18n plumbing. Display strings only: template `label` /
+// `description` are display strings, but agent-facing template `goal` /
+// `instructions`, sentinels and internal detection are never routed through here.
 //
 // The host `I18n` service (ctx.GetService("I18n")) resolves `key` in the
 // interface language, falls back to locales/en.json, then to the key itself.

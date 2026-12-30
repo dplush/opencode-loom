@@ -815,5 +815,13 @@
   "sugg.starting": "Starting...",
   "sugg.suggestedCount": "Suggested threads · {{count}}",
   "sugg.updateConfig": "Update configuration ({{count}})",
+  "templates.blank.description": "Start from scratch with no predefined instructions.",
+  "templates.blank.label": "Empty",
+  "templates.code-repo.description": "Mandatory tests, shared directory (isolate=false), and suggested tiers.",
+  "templates.code-repo.label": "Code repo",
+  "templates.monorepo.description": "Strict per-package ownership, workspace checks, and suggested tiers.",
+  "templates.monorepo.label": "Monorepo",
+  "templates.research.description": "Markdown artifacts, verifiable sources, and suggested tiers.",
+  "templates.research.label": "Research & Docs",
   "verify.dialogBody": "Verification command:\n{{command}}\n\nIt will run automatically when threads that modify files finish. If you cancel it, the rest of the settings will be saved and the command will stay pending confirmation in Settings."
 }

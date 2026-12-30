@@ -815,5 +815,13 @@
   "sugg.starting": "Iniciando...",
   "sugg.suggestedCount": "Hilos sugeridos · {{count}}",
   "sugg.updateConfig": "Actualizar configuración ({{count}})",
+  "templates.blank.description": "Empieza desde cero sin instrucciones predefinidas.",
+  "templates.blank.label": "Vacío",
+  "templates.code-repo.description": "Tests obligatorios, directorio compartido (isolate=false) y tiers sugeridos.",
+  "templates.code-repo.label": "Repo de código",
+  "templates.monorepo.description": "Ownership estricto por paquete, checks del workspace y tiers sugeridos.",
+  "templates.monorepo.label": "Monorepo",
+  "templates.research.description": "Artefactos en Markdown, fuentes verificables y tiers sugeridos.",
+  "templates.research.label": "Investigación y Docs",
   "verify.dialogBody": "Comando de verificación:\n{{command}}\n\nSe ejecutará automáticamente al terminar los hilos que modifiquen archivos. Si lo cancelas, el resto de ajustes quedará guardado y el comando quedará pendiente de confirmación en Ajustes."
 }

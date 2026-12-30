@@ -815,5 +815,13 @@
   "sugg.starting": "Wird gestartet...",
   "sugg.suggestedCount": "Vorgeschlagene Threads · {{count}}",
   "sugg.updateConfig": "Konfiguration aktualisieren ({{count}})",
+  "templates.blank.description": "Von vorne beginnen, ohne vordefinierte Anweisungen.",
+  "templates.blank.label": "Leer",
+  "templates.code-repo.description": "Pflicht-Tests, gemeinsames Verzeichnis (isolate=false) und empfohlene Tiers.",
+  "templates.code-repo.label": "Code-Repo",
+  "templates.monorepo.description": "Strenge Ownership pro Paket, Workspace-Checks und empfohlene Tiers.",
+  "templates.monorepo.label": "Monorepo",
+  "templates.research.description": "Markdown-Artefakte, verifizierbare Quellen und empfohlene Tiers.",
+  "templates.research.label": "Recherche & Docs",
   "verify.dialogBody": "Prüfbefehl:\n{{command}}\n\nEr wird automatisch ausgeführt, wenn Threads, die Dateien ändern, fertig sind. Wenn du ihn abbrechen, werden die übrigen Einstellungen gespeichert und der Befehl bleibt in den Einstellungen zur Bestätigung ausstehend."
 }

@@ -818,10 +818,16 @@
   "templates.blank.description": "Empieza desde cero sin instrucciones predefinidas.",
   "templates.blank.label": "Vacío",
   "templates.code-repo.description": "Tests obligatorios, directorio compartido (isolate=false) y tiers sugeridos.",
+  "templates.code-repo.goal": "Desarrollar, verificar y mantener el repositorio con hilos paralelos coordinados",
+  "templates.code-repo.instructions": "- Por defecto trabaja en el directorio compartido (isolate=false) con ownership disjunto de archivos; usa isolate=true solo si dos hilos deben editar los mismos archivos o abrir PRs independientes.\n- Antes de reportar como listo o hacer commit, ejecuta los checks del repositorio (lint, typecheck y tests) y verifica el cambio ejecutándolo si modifica comportamiento.\n- Mantén los cambios acotados, evita casts inseguros y guarda hallazgos reutilizables en la memoria compartida.",
   "templates.code-repo.label": "Repo de código",
   "templates.monorepo.description": "Ownership estricto por paquete, checks del workspace y tiers sugeridos.",
+  "templates.monorepo.goal": "Coordinar cambios entre paquetes del monorepo manteniendo builds y tests verdes",
+  "templates.monorepo.instructions": "- Asigna ownership estricto por paquete o directorio a cada hilo paralelo (isolate=false por defecto; isolate=true si dos hilos tocan un paquete compartido).\n- Ejecuta los checks del paquete afectado y los checks globales del workspace (typecheck, lint y test suite) antes de cerrar cualquier tarea.\n- Coordina cambios en contratos o tipos compartidos antes de lanzar hilos dependientes y registra decisiones transversales en memoria compartida.",
   "templates.monorepo.label": "Monorepo",
   "templates.research.description": "Artefactos en Markdown, fuentes verificables y tiers sugeridos.",
+  "templates.research.goal": "Investigar fuentes, sintetizar hallazgos y producir documentación clara en Markdown",
+  "templates.research.instructions": "- Guarda los entregables finales (informes, comparativas, specs o resúmenes) como artefactos en Markdown usando project_save_artifact.\n- Cita siempre fuentes verificables (URLs, rutas de archivo o referencias concretas) y separa hechos observados de hipótesis o recomendaciones.\n- Registra conclusiones clave y glosarios compartidos con project_memory_write para evitar trabajo duplicado entre hilos.",
   "templates.research.label": "Investigación y Docs",
   "verify.dialogBody": "Comando de verificación:\n{{command}}\n\nSe ejecutará automáticamente al terminar los hilos que modifiquen archivos. Si lo cancelas, el resto de ajustes quedará guardado y el comando quedará pendiente de confirmación en Ajustes."
 }

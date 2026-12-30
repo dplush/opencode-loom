@@ -9,6 +9,8 @@ import {
   filterAvailableModelTiers,
   PROJECT_TEMPLATES,
   templateDescription,
+  templateGoal,
+  templateInstructions,
   templateLabel,
 } from "./templates";
 import type { ProjectSnapshot } from "./types";
@@ -241,13 +243,15 @@ export function registerProjectDialogsAndMenus(
                       help: templateDescription(tpl, I18n),
                       onPress: view.Handler(() => {
                         state.selectedTemplateId = tpl.id;
-                        instructionsEditor.SetText(tpl.instructions);
+                        instructionsEditor.SetText(templateInstructions(tpl, I18n));
                         const currentGoal = goalEditor.Text().trim();
                         const goalCameFromTemplate = PROJECT_TEMPLATES.some(
-                          (other) => other.goal && other.goal === currentGoal,
+                          (other) =>
+                            (other.goal && other.goal === currentGoal) ||
+                            templateGoal(other, I18n) === currentGoal,
                         );
                         if (!currentGoal || goalCameFromTemplate) {
-                          goalEditor.SetText(tpl.goal ?? "");
+                          goalEditor.SetText(templateGoal(tpl, I18n));
                         }
                         changed.Fire();
                       }),

@@ -818,10 +818,16 @@
   "templates.blank.description": "Start from scratch with no predefined instructions.",
   "templates.blank.label": "Empty",
   "templates.code-repo.description": "Mandatory tests, shared directory (isolate=false), and suggested tiers.",
+  "templates.code-repo.goal": "Develop, verify and maintain the repository with coordinated parallel threads",
+  "templates.code-repo.instructions": "- By default work in the shared directory (isolate=false) with disjoint file ownership; use isolate=true only if two threads must edit the same files or open independent PRs.\n- Before reporting as ready or committing, run the repository checks (lint, typecheck and tests) and verify the change by running it if it changes behavior.\n- Keep changes scoped, avoid unsafe casts, and save reusable findings in shared memory.",
   "templates.code-repo.label": "Code repo",
   "templates.monorepo.description": "Strict per-package ownership, workspace checks, and suggested tiers.",
+  "templates.monorepo.goal": "Coordinate changes across monorepo packages while keeping builds and tests green",
+  "templates.monorepo.instructions": "- Assign strict ownership per package or directory to each parallel thread (isolate=false by default; isolate=true if two threads touch a shared package).\n- Run the affected package's checks and the global workspace checks (typecheck, lint and test suite) before closing any task.\n- Coordinate changes to shared contracts or types before launching dependent threads and record cross-cutting decisions in shared memory.",
   "templates.monorepo.label": "Monorepo",
   "templates.research.description": "Markdown artifacts, verifiable sources, and suggested tiers.",
+  "templates.research.goal": "Research sources, synthesize findings, and produce clear Markdown documentation",
+  "templates.research.instructions": "- Save final deliverables (reports, comparisons, specs or summaries) as Markdown artifacts using project_save_artifact.\n- Always cite verifiable sources (URLs, file paths or specific references) and separate observed facts from hypotheses or recommendations.\n- Record key conclusions and shared glossaries with project_memory_write to avoid duplicate work across threads.",
   "templates.research.label": "Research & Docs",
   "verify.dialogBody": "Verification command:\n{{command}}\n\nIt will run automatically when threads that modify files finish. If you cancel it, the rest of the settings will be saved and the command will stay pending confirmation in Settings."
 }

@@ -818,10 +818,16 @@
   "templates.blank.description": "Von vorne beginnen, ohne vordefinierte Anweisungen.",
   "templates.blank.label": "Leer",
   "templates.code-repo.description": "Pflicht-Tests, gemeinsames Verzeichnis (isolate=false) und empfohlene Tiers.",
+  "templates.code-repo.goal": "Das Repository mit koordinierten parallelen Threads entwickeln, verifizieren und pflegen",
+  "templates.code-repo.instructions": "- Arbeite standardmäßig im gemeinsamen Verzeichnis (isolate=false) mit disjunkter Dateiverantwortung; verwende isolate=true nur, wenn zwei Threads dieselben Dateien bearbeiten oder unabhängige PRs öffnen müssen.\n- Führe vor dem Melden als fertig oder dem Commit die Repository-Checks aus (Lint, Typecheck und Tests) und verifiziere die Änderung durch Ausführen, wenn sie das Verhalten ändert.\n- Halte Änderungen klein, vermeide unsichere Casts und speichere wiederverwendbare Erkenntnisse im gemeinsamen Speicher.",
   "templates.code-repo.label": "Code-Repo",
   "templates.monorepo.description": "Strenge Ownership pro Paket, Workspace-Checks und empfohlene Tiers.",
+  "templates.monorepo.goal": "Änderungen zwischen den Paketen des Monorepos koordinieren und Builds sowie Tests grün halten",
+  "templates.monorepo.instructions": "- Weise jedem parallelen Thread eine strikte Verantwortlichkeit pro Paket oder Verzeichnis zu (isolate=false standardmäßig; isolate=true, wenn zwei Threads ein gemeinsames Paket berühren).\n- Führe die Checks des betroffenen Pakets und die globalen Workspace-Checks (Typecheck, Lint und Testsuite) aus, bevor du eine Aufgabe schließt.\n- Koordiniere Änderungen an gemeinsamen Verträgen oder Typen, bevor du abhängige Threads startest, und trage übergreifende Entscheidungen im gemeinsamen Speicher ein.",
   "templates.monorepo.label": "Monorepo",
   "templates.research.description": "Markdown-Artefakte, verifizierbare Quellen und empfohlene Tiers.",
+  "templates.research.goal": "Quellen recherchieren, Erkenntnisse synthetisieren und klare Dokumentation in Markdown erstellen",
+  "templates.research.instructions": "- Speichere die finalen Ergebnisse (Berichte, Vergleiche, Specs oder Zusammenfassungen) als Markdown-Artefakte mit project_save_artifact.\n- Zitiere immer verifizierbare Quellen (URLs, Dateipfade oder konkrete Referenzen) und trenne beobachtete Fakten von Hypothesen oder Empfehlungen.\n- Trage Schlüsselkonklusionen und gemeinsame Glossare mit project_memory_write ein, um doppelte Arbeit zwischen Threads zu vermeiden.",
   "templates.research.label": "Recherche & Docs",
   "verify.dialogBody": "Prüfbefehl:\n{{command}}\n\nEr wird automatisch ausgeführt, wenn Threads, die Dateien ändern, fertig sind. Wenn du ihn abbrechen, werden die übrigen Einstellungen gespeichert und der Befehl bleibt in den Einstellungen zur Bestätigung ausstehend."
 }

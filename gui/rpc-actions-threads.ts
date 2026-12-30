@@ -95,7 +95,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       const res = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
         threadID,
         status: "resolved",
-        subtitle: t(I18n, "actions.subtitleResolved"),
+        subtitle: "Resuelto",
       });
       if (!res.ok) {
         reportRpcFailure(res, t(I18n, "fail.resolveThread"));
@@ -112,7 +112,7 @@ export function createThreadActions(ctx: RpcBridgeActionContext) {
       const res = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
         threadID,
         status: "idle",
-        subtitle: t(I18n, "actions.subtitleReopened"),
+        subtitle: "Reabierto",
       });
       if (!res.ok) {
         reportRpcFailure(res, t(I18n, "fail.reopenThread"));

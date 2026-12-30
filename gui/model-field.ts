@@ -110,7 +110,7 @@ export function renderModelField(
         w: 170,
         label: t(I18n, "modelField.providerLabel", { label: spec.label }),
         value: current.providerId,
-        options: providerOptions(choices.catalog, current.providerId, t(I18n, "modelField.default")),
+        options: providerOptions(choices.catalog, current.providerId, t(I18n, "modelField.default"), I18n),
         onChange: view.Handler((ev) => {
           const providerId = String(ev.value ?? "");
           if (providerId === current.providerId) return;
@@ -127,7 +127,7 @@ export function renderModelField(
               minW: 0,
               label: t(I18n, "modelField.modelLabel", { label: spec.label }),
               value: current.modelId,
-              options: modelOptions(choices.catalog, current.providerId, current.modelId),
+              options: modelOptions(choices.catalog, current.providerId, current.modelId, I18n),
               onChange: view.Handler((ev) => {
                 const modelId = String(ev.value ?? "");
                 if (modelId && modelId !== current.modelId) applyModel(current.providerId, modelId);
@@ -143,7 +143,7 @@ export function renderModelField(
               label: t(I18n, "modelField.effortLabel", { label: spec.label }),
               help: t(I18n, "modelField.effortHelp"),
               value: current.effort,
-              options: effortOptions(efforts, current.effort),
+              options: effortOptions(efforts, current.effort, I18n),
               onChange: view.Handler((ev) =>
                 apply(current.providerId, current.modelId, String(ev.value ?? "")),
               ),

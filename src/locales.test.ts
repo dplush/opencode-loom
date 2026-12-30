@@ -3,19 +3,29 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { addLocalized, displaySubtitle, type Translator } from "../gui/i18n.ts";
+import { describeForecast, formatLocalDayLabel, formatSpan } from "../gui/quota-model.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 
 type Catalog = Record<string, string>;
 
+function isCatalog(value: unknown): value is Catalog {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === "string")
+  );
+}
+
 function loadCatalog(id: string): Catalog {
   const parsed: unknown = JSON.parse(
     fs.readFileSync(path.join(repoRoot, "gui", "locales", `${id}.json`), "utf8"),
   );
-  assert.equal(typeof parsed, "object", `gui/locales/${id}.json must be an object`);
-  assert.ok(parsed !== null, `gui/locales/${id}.json must not be null`);
-  return parsed as Catalog;
+  assert.ok(isCatalog(parsed), `gui/locales/${id}.json must be a flat object of strings`);
+  return parsed;
 }
 
 const PLURAL_CATEGORIES = ["zero", "one", "two", "few", "many", "other"] as const;
@@ -97,4 +107,49 @@ test("locales: every plural family has an .other form and matching placeholders"
       }
     }
   }
+});
+
+function translatorFor(id: string): Translator {
+  const catalog = loadCatalog(id);
+  return {
+    T: (key, args) =>
+      (catalog[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(args?.[name] ?? "")),
+    Has: (key) => key in catalog,
+    Locale: () => ({ id, tag: id, name: id, direction: "ltr" }),
+    Number: (value) => String(value),
+    Date: (ms) => {
+      const date = new Date(ms);
+      return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+    },
+    RelativeTime: (value, unit) => `in ${value} ${unit}`,
+    RelativeDay: () => null,
+    List: (items) => items.join(", "),
+  };
+}
+
+test("translated durations carry no direction of their own", () => {
+  const de = translatorFor("de");
+  assert.equal(formatSpan(2.5 * 3_600_000, de), "2 Std. 30 Min.");
+  assert.equal(describeForecast({ left: 50, level: "ok", resetsAt: 3_600_000, runsOutAt: null }, 0, de).includes("(in 1 Std.)"), true);
+});
+
+test("a local record day keeps its date", () => {
+  assert.equal(formatLocalDayLabel("2026-03-10", translatorFor("en")), "2026-3-10");
+});
+
+test("stored resolve and reopen subtitles are translated for display only", () => {
+  const de = translatorFor("de");
+  assert.equal(displaySubtitle("Resuelto", de), "Gelöst");
+  assert.equal(displaySubtitle("Tests laufen", de), "Tests laufen");
+});
+
+test("a localized contribution is added anew as the language changes", () => {
+  const log: string[] = [];
+  let change = (): void => {};
+  addLocalized({ Connect: (callback) => (change = callback) }, () => {
+    log.push("add");
+    return { Withdraw: () => log.push("withdraw") };
+  });
+  change();
+  assert.deepEqual(log, ["add", "withdraw", "add"]);
 });

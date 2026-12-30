@@ -1,6 +1,6 @@
 import ui from "@opencode/ui";
 import { GROUP_ORDER, groupSpecs, LABEL_FIELD, LABEL_MUTED } from "./constants";
-import { t, localeId } from "./i18n";
+import { t, localeId, addLocalized, displaySubtitle } from "./i18n";
 import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUntilLabel, getPrStatusColor, renderEmptyState, statusIcon } from "./format";
 import { formatModelRef, isModelTier } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
@@ -142,7 +142,7 @@ function renderThreadRow(
       ? formatSnoozedUntilLabel(thread.snoozedUntil, I18n)
       : thread.status === "queued"
         ? formatQueuedLabel(thread, snap.threads, I18n)
-        : thread.waitingReason ?? thread.subtitle;
+        : thread.waitingReason ?? displaySubtitle(thread.subtitle, I18n);
   const trimmedSubtitle = subtitleText.trim();
   const collisions = thread.collisions ?? [];
   const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
@@ -832,7 +832,7 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
   const { Dialog, I18n } = app.services;
   const { newThreadTitleEditor, newThreadPromptEditor } = app.editors;
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-thread",
     title: t(I18n, "dialog.newThread"),
     size: "medium",
@@ -944,5 +944,5 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
           ]);
         },
       ),
-  });
+  }));
 }

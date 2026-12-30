@@ -23,7 +23,7 @@ import {
   type UsageRowView,
 } from "./quota-model";
 import type { QuotaController, QuotaState } from "./quota-state";
-import { t, localeId, type Translator } from "./i18n.ts";
+import { t, localeId, type Translator, addLocalized } from "./i18n.ts";
 
 const RING_SIZE = 18;
 const RING_RADII = [7.5, 4];
@@ -164,7 +164,7 @@ function renderProviderCard(provider: QuotaProviderView, now: number, translator
         return ui.col({ key: `quota-${provider.id}-${window.id}`, w: "full", gap: 4 }, [
           ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
             ui.text(windowTitle(provider, window, translator), { size: 12, color: "text-base" }),
-            ui.text(t(translator, "quota.leftLine", { title: "", left: formatLeft(forecast.left, translator), forecast: "" }).replace(/^: /, "").replace(/\. $/, ""), {
+            ui.text(t(translator, "quota.left", { left: formatLeft(forecast.left, translator) }), {
               size: 12,
               tabular: true,
               noWrap: true,
@@ -392,6 +392,7 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
   ctx.AddPanel({
     id: "quota",
     title: t(I18n, "quota.title"),
+    tabTitle: () => t(I18n, "quota.title"),
     description: t(I18n, "quota.description"),
     icon: "window-analytics",
     width: 380,
@@ -412,7 +413,7 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
     },
   });
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "quota",
     title: t(I18n, "quota.title"),
     onDismiss: () => {
@@ -428,7 +429,7 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
         ]),
       );
     },
-  });
+  }));
 
-  ctx.AddCommand({ id: "quota", title: t(I18n, "quota.command"), run: openQuota });
+  addLocalized(I18n.Changed, () => ctx.AddCommand({ id: "quota", title: t(I18n, "quota.command"), run: openQuota }));
 }

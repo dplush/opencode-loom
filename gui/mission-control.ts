@@ -2,7 +2,7 @@ import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { formatPrBadgeText, formatRelativeTime, statusIcon } from "./format";
 import { missionControlBodyMode } from "./mission-control-state";
-import { t, type Translator } from "./i18n";
+import { t, type Translator, displaySubtitle } from "./i18n";
 import type {
   AttentionThreadItem,
   MissionControlCallbacks,
@@ -74,7 +74,7 @@ function renderAttentionCard(
   const { thread } = item;
   const reasonText = (
     thread.waitingReason ||
-    thread.subtitle ||
+    displaySubtitle(thread.subtitle, translator) ||
     thread.lastReportedSummary ||
     thread.goal ||
     ""
@@ -589,7 +589,7 @@ export function renderMissionControlView(
                             renderAttentionGroup(
                               view,
                               "mc-attn-review",
-                              translator ? t(translator, "group.ready_for_review") : translator ? t(translator, "group.ready_for_review") : "Listos para revisar",
+                              translator ? t(translator, "group.ready_for_review") : "Listos para revisar",
                               reviewItems,
                               callbacks,
                               translator,

@@ -356,6 +356,7 @@ export default plugin.defineWindow((ctx) => {
     maps,
     App,
     Sessions,
+    I18n,
     fireSidebar,
     firePanel,
     fireLive,
@@ -369,6 +370,8 @@ export default plugin.defineWindow((ctx) => {
     ensureLiveElapsedTicker,
     updateAppBadge,
   } = patches;
+  // Session list badges are host state, not drawn UI: set them again in the new language.
+  I18n.Changed.Connect(() => { updateAppBadge(); });
 
   const rpc = createRpcBridge({
     services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System, I18n },

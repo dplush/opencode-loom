@@ -2,7 +2,7 @@ import ui from "@opencode/ui";
 import { LABEL_FIELD, TEXT_FAINT } from "./constants";
 import { formatInstructionsCounter, isInstructionsOverLimit, instructionsLimitError } from "./input-limits";
 import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
-import { t, localeId } from "./i18n";
+import { t, localeId, addLocalized } from "./i18n";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
 import {
@@ -190,7 +190,7 @@ export function registerProjectDialogsAndMenus(
     !state.projects.some((project) => project.coordinatorSessionID === sessionId);
 
   // Session row context menu items
-  ctx.AddMenuItem({
+  addLocalized(I18n.Changed, () => ctx.AddMenuItem({
     menu: "session.row",
     id: "adopt-as-project",
     title: t(I18n, "dialogs.adoptTitle"),
@@ -198,9 +198,9 @@ export function registerProjectDialogsAndMenus(
     order: 20,
     when: isOutsideProjects,
     run: (sessionId) => adoptSessionFromRow(sessionId),
-  });
+  }));
 
-  ctx.AddMenuItem({
+  addLocalized(I18n.Changed, () => ctx.AddMenuItem({
     menu: "session.row",
     id: "move-to-project",
     title: t(I18n, "dialogs.moveTitle") + "...",
@@ -208,10 +208,10 @@ export function registerProjectDialogsAndMenus(
     order: 21,
     when: isOutsideProjects,
     run: (sessionId) => moveSessionFromRow(sessionId),
-  });
+  }));
 
   // Dialog: New project
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-project",
     title: t(I18n, "dialogs.newProject"),
     size: "medium",
@@ -439,5 +439,5 @@ export function registerProjectDialogsAndMenus(
           ]);
         },
       ),
-  });
+  }));
 }

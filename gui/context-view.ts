@@ -2,7 +2,7 @@ import ui from "@opencode/ui";
 import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { contextItemIcon } from "./format";
 import { formatModelRef } from "./parsers-common";
-import { t, localeId } from "./i18n";
+import { t, localeId, addLocalized } from "./i18n";
 import type {
   ArtifactRecord,
   ContextItemAddKind,
@@ -666,7 +666,7 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
   } = app.editors;
 
   // Dialog: Add context item
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "add-context-item",
     title: t(I18n, "ctx.addContext"),
     size: "medium",
@@ -782,10 +782,10 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
           ]);
         },
       ),
-  });
+  }));
 
   // Dialog: New automation
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-automation",
     title: t(I18n, "ctx.newAutomation"),
     size: "medium",
@@ -893,5 +893,5 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
           ]);
         },
       ),
-  });
+  }));
 }

@@ -121,29 +121,31 @@ export function parseWorkspaceOverview(payload: unknown): WorkspaceOverview {
   };
 }
 
-function formatAutomationTrigger(raw: unknown): string {
+function formatAutomationTrigger(raw: unknown, translator?: Translator): string {
   if (typeof raw === "string") return raw;
-  if (typeof raw !== "object" || raw === null) return "Programada";
-  const t = getString(raw, "type");
-  if (t === "every") {
+  const say = (key: string, fallback: string, value?: string): string =>
+    translator ? t(translator, `parse.trigger.${key}`, { value }) : fallback;
+  if (typeof raw !== "object" || raw === null) return say("scheduled", "Programada");
+  const type = getString(raw, "type");
+  if (type === "every") {
     const every = getString(raw, "every");
-    return every ? `Cada ${every}` : "Intervalo";
+    return every ? say("every", `Cada ${every}`, every) : say("interval", "Intervalo");
   }
-  if (t === "cron") {
+  if (type === "cron") {
     const cron = getString(raw, "cron");
     return cron ? `Cron: ${cron}` : "Cron";
   }
-  if (t === "at") {
+  if (type === "at") {
     const at = getString(raw, "at");
-    return at ? `En: ${at}` : "Una vez";
+    return at ? say("at", `En: ${at}`, at) : say("once", "Una vez");
   }
-  if (t === "event") {
+  if (type === "event") {
     const server = getString(raw, "server") ?? "";
-    const event = getString(raw, "event") ?? "";
-    return event ? `Evento: ${server ? `${server}/` : ""}${event}` : "Evento";
+    const name = getString(raw, "event") ?? "";
+    const value = `${server ? `${server}/` : ""}${name}`;
+    return name ? say("event", `Evento: ${value}`, value) : say("eventPlain", "Evento");
   }
-  const expr = getString(raw, "schedule") ?? getString(raw, "expression");
-  return expr ?? "Programada";
+  return getString(raw, "schedule") ?? getString(raw, "expression") ?? say("scheduled", "Programada");
 }
 
 export function parseAutomationsPayload(payload: unknown, translator?: Translator): {
@@ -181,7 +183,7 @@ export function parseAutomationsPayload(payload: unknown, translator?: Translato
       (itemEnabled === false ? "paused" : "active");
     const triggerRaw = getProp(raw, "trigger") ?? getString(raw, "schedule");
     const triggerLabel =
-      getString(raw, "triggerLabel") ?? formatAutomationTrigger(triggerRaw);
+      getString(raw, "triggerLabel") ?? formatAutomationTrigger(triggerRaw, translator);
     const actionObj = getProp(raw, "action");
     const prompt =
       getString(raw, "prompt") ?? getString(actionObj, "prompt") ?? "";

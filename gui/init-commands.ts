@@ -1,5 +1,5 @@
 import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
-import { t } from "./i18n";
+import { t, addLocalized } from "./i18n";
 import type { createRpcBridge, GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ListDensity, ProjectSnapshot, ThreadRecord } from "./types";
 
@@ -51,20 +51,20 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
   } = deps;
 
   // Commands
-  ctx.AddCommand({ id: "new", title: t(I18n, "commands.newProject"), slash: { name: "new-project" }, run: openNewProjectDialog });
-  ctx.AddCommand({
+  addLocalized(I18n.Changed, () => ctx.AddCommand({ id: "new", title: t(I18n, "commands.newProject"), slash: { name: "new-project" }, run: openNewProjectDialog }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "overview",
     title: t(I18n, "commands.openThreadsPanel"),
     bind: "mod+shift+p",
     run: () => { Layout.TogglePanel("overview"); rpc.refreshAll(); },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "mission-control",
     title: t(I18n, "commands.openMissionControl"),
     bind: "mod+shift+m",
     run: () => { Layout.TogglePanel("mission-control"); rpc.loadWorkspaceOverview(false); },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "settings",
     title: t(I18n, "commands.projectSettings"),
     run: () => {
@@ -73,8 +73,8 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       if (!snap) { Toast.Show({ title: t(I18n, "commands.settingsNeedProject") }); return; }
       openProjectSettings(snap);
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "new-thread",
     title: t(I18n, "commands.newThread"),
     run: () => {
@@ -83,8 +83,8 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       if (!snap) { Toast.Show({ title: t(I18n, "commands.newThreadNeedProject") }); return; }
       openNewThreadDialog(snap.project.id);
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "next-waiting",
     title: t(I18n, "commands.nextWaiting"),
     bind: "mod+alt+w",
@@ -127,8 +127,8 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
         Toast.Show({ title: t(I18n, "commands.noWaitingThreads") });
       });
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "focus-search",
     title: t(I18n, "commands.searchThreads"),
     bind: "mod+alt+f",
@@ -145,8 +145,8 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       firePanel();
       task.delay(0.02, () => filterEditor.Focus());
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "toggle-subtab",
     title: t(I18n, "commands.toggleSubtab"),
     bind: "mod+alt+c",
@@ -160,8 +160,8 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       Layout.OpenPanel("overview");
       firePanel();
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "toggle-density",
     title: t(I18n, "commands.toggleDensity"),
     bind: "mod+alt+d",
@@ -171,6 +171,6 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       setListDensity(next);
       Toast.Show({ title: t(I18n, next === "compact" ? "commands.densityCompact" : "commands.densityComfortable") });
     },
-  });
+  }));
 
 }

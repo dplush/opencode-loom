@@ -198,21 +198,18 @@ export function windowTitle(provider: QuotaProviderView, window: QuotaWindowView
   return group ? `${group} · ${length}` : length;
 }
 
+/** A bare duration ("2 h 30 min"): the sentences around it already say "in" or "ago". */
 export function formatSpan(ms: number, translator?: Translator): string {
-  if (translator) {
-    const minutes = Math.max(1, Math.round(ms / MINUTE_MS));
-    if (minutes < 60) return translator.RelativeTime(minutes, "minute");
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return minutes % 60 === 0 ? translator.RelativeTime(hours, "hour") : `${translator.RelativeTime(hours, "hour")} ${translator.RelativeTime(minutes % 60, "minute")}`;
-    const days = Math.floor(hours / 24);
-    return hours % 24 === 0 ? translator.RelativeTime(days, "day") : `${translator.RelativeTime(days, "day")} ${translator.RelativeTime(hours % 24, "hour")}`;
-  }
+  const part = (unit: "minutes" | "hours" | "days", count: number): string => {
+    if (translator) return t(translator, `span.${unit}`, { count });
+    return `${count} ${unit === "minutes" ? "min" : unit === "hours" ? "h" : "d"}`;
+  };
   const minutes = Math.max(1, Math.round(ms / MINUTE_MS));
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return part("minutes", minutes);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+  if (hours < 24) return minutes % 60 === 0 ? part("hours", hours) : `${part("hours", hours)} ${part("minutes", minutes % 60)}`;
   const days = Math.floor(hours / 24);
-  return hours % 24 === 0 ? `${days} d` : `${days} d ${hours % 24} h`;
+  return hours % 24 === 0 ? part("days", days) : `${part("days", days)} ${part("hours", hours % 24)}`;
 }
 
 const WEEKDAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
@@ -400,7 +397,7 @@ export function freeLimitLines(freeLimits: readonly UsageFreeLimitView[], now: n
 export function formatLocalDayLabel(day: string, translator?: Translator): string {
   if (translator) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-    if (match) return translator.Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])), "monthDayYear");
+    if (match) return translator.Date(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime(), "monthDayYear");
   }
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return day;

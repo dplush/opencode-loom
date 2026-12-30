@@ -64,3 +64,25 @@ export function hasKey(translator: Translator, key: string): boolean {
     return false;
   }
 }
+
+/**
+ * A contribution's title is read once, when it is added, and `Refresh()` does not
+ * read it again. Withdraws and adds it anew as the interface language changes.
+ */
+export function addLocalized(
+  languageChanged: { Connect(callback: () => void): unknown },
+  add: () => { Withdraw(): void },
+): void {
+  let contribution = add();
+  languageChanged.Connect(() => {
+    contribution.Withdraw();
+    contribution = add();
+  });
+}
+
+/** Translates, for display only, the fixed subtitles stored on resolve and reopen. */
+export function displaySubtitle(subtitle: string, translator?: Translator): string {
+  if (translator && subtitle === "Resuelto") return translator.T("actions.subtitleResolved");
+  if (translator && subtitle === "Reabierto") return translator.T("actions.subtitleReopened");
+  return subtitle;
+}

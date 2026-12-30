@@ -20,7 +20,7 @@ import {
   readSavedVerifyCommand,
 } from "./settings-verify-state";
 import { renderProjectAppearancePicker } from "./sidebar";
-import { t, localeId } from "./i18n.ts";
+import { t, localeId, addLocalized } from "./i18n.ts";
 import type {
   ProjectNotificationSetting,
   ProjectSettingFieldPatch,
@@ -84,7 +84,7 @@ export function registerProjectSettingsDialog(
     memoryContentEditor,
   } = app.editors;
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "project-settings",
     title: t(I18n, "settings.title"),
     size: "large",
@@ -978,5 +978,5 @@ export function registerProjectSettingsDialog(
         },
       );
     },
-  });
+  }));
 }

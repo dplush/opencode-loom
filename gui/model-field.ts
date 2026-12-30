@@ -12,6 +12,7 @@ import {
 } from "./model-options";
 import { getArray, getBool, getString } from "./parsers-common";
 import type { ProjectsApp } from "./types";
+import { t } from "./i18n.ts";
 
 export interface ModelChoices {
   /** Chat models only: the host catalog also lists image and video models. */
@@ -84,6 +85,7 @@ export function renderModelField(
   choices: ModelChoices,
   spec: ModelFieldSpec,
 ): UiNode {
+  const { I18n } = app.services;
   const { key, editor } = spec;
   if (choices.catalog.length === 0) {
     return ui.col({ key, w: "full", gap: 4 }, [
@@ -106,9 +108,9 @@ export function renderModelField(
       ui.select({
         key: `${key}-provider`,
         w: 170,
-        label: `${spec.label}: proveedor`,
+        label: t(I18n, "modelField.providerLabel", { label: spec.label }),
         value: current.providerId,
-        options: providerOptions(choices.catalog, current.providerId, "Predeterminado"),
+        options: providerOptions(choices.catalog, current.providerId, t(I18n, "modelField.default")),
         onChange: view.Handler((ev) => {
           const providerId = String(ev.value ?? "");
           if (providerId === current.providerId) return;
@@ -123,7 +125,7 @@ export function renderModelField(
               key: `${key}-model`,
               grow: 1,
               minW: 0,
-              label: `${spec.label}: modelo`,
+              label: t(I18n, "modelField.modelLabel", { label: spec.label }),
               value: current.modelId,
               options: modelOptions(choices.catalog, current.providerId, current.modelId),
               onChange: view.Handler((ev) => {
@@ -138,8 +140,8 @@ export function renderModelField(
             ui.select({
               key: `${key}-effort`,
               w: 150,
-              label: `${spec.label}: esfuerzo`,
-              help: "Cuánto razona el modelo antes de responder",
+              label: t(I18n, "modelField.effortLabel", { label: spec.label }),
+              help: t(I18n, "modelField.effortHelp"),
               value: current.effort,
               options: effortOptions(efforts, current.effort),
               onChange: view.Handler((ev) =>

@@ -5,6 +5,7 @@ import {
   getProp,
   getString,
 } from "./parsers-common";
+import { t, type Translator } from "./i18n.ts";
 import { parseThreadRecord } from "./parsers-threads";
 import type {
   AttentionThreadItem,
@@ -145,7 +146,7 @@ function formatAutomationTrigger(raw: unknown): string {
   return expr ?? "Programada";
 }
 
-export function parseAutomationsPayload(payload: unknown): {
+export function parseAutomationsPayload(payload: unknown, translator?: Translator): {
   disabled: boolean;
   disabledReason: string | null;
   items: AutomationItem[];
@@ -160,7 +161,7 @@ export function parseAutomationsPayload(payload: unknown): {
     getString(payload, "reason") ??
     getString(payload, "message") ??
     (disabled
-      ? "Las automatizaciones están desactivadas en este servidor o proyecto."
+      ? translator ? t(translator, "parse.automationsDisabled") : "Las automatizaciones están desactivadas en este servidor o proyecto."
       : null);
 
   const rawList =
@@ -173,7 +174,7 @@ export function parseAutomationsPayload(payload: unknown): {
     const raw = rawList[i];
     if (typeof raw !== "object" || raw === null) continue;
     const id = getString(raw, "id") ?? `auto-${i}`;
-    const name = getString(raw, "name") ?? getString(raw, "title") ?? "Automatización";
+    const name = getString(raw, "name") ?? getString(raw, "title") ?? (translator ? t(translator, "parse.automationFallback") : "Automatización");
     const itemEnabled = getBool(raw, "enabled");
     const status =
       getString(raw, "status") ??

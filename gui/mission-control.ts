@@ -2,7 +2,8 @@ import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { formatPrBadgeText, formatRelativeTime, statusIcon } from "./format";
 import { missionControlBodyMode } from "./mission-control-state";
-import { t, type Translator, displaySubtitle } from "./i18n";
+import { t, type Translator } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import type {
   AttentionThreadItem,
   MissionControlCallbacks,
@@ -73,8 +74,7 @@ function renderAttentionCard(
 ): UiNode {
   const { thread } = item;
   const reasonText = (
-    thread.waitingReason ||
-    displaySubtitle(thread.subtitle, translator) ||
+    displaySubtitle(thread.waitingReason || thread.subtitle, translator) ||
     thread.lastReportedSummary ||
     thread.goal ||
     ""

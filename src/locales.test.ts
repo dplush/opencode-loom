@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { addLocalized, displaySubtitle, type Translator } from "../gui/i18n.ts";
+import { addLocalized, type Translator } from "../gui/i18n.ts";
+import { displaySubtitle } from "../gui/stored-text.ts";
 import { describeForecast, formatLocalDayLabel, formatSpan } from "../gui/quota-model.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

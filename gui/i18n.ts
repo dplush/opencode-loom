@@ -79,10 +79,3 @@ export function addLocalized(
     contribution = add();
   });
 }
-
-/** Translates, for display only, the fixed subtitles stored on resolve and reopen. */
-export function displaySubtitle(subtitle: string, translator?: Translator): string {
-  if (translator && subtitle === "Resuelto") return translator.T("actions.subtitleResolved");
-  if (translator && subtitle === "Reabierto") return translator.T("actions.subtitleReopened");
-  return subtitle;
-}

@@ -1,6 +1,7 @@
 import ui from "@opencode/ui";
 import { statusIcon } from "./format";
-import { localeId, displaySubtitle } from "./i18n";
+import { localeId } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import type { ProjectsApp, ThreadRecord } from "./types";
 
 function threadChipSymbol(thread: ThreadRecord): string {
@@ -71,7 +72,7 @@ export function registerMessageFooterSlot(ctx: WindowContext, app: ProjectsApp):
                   border: "border-weak",
                   borderWidth: 1,
                   cursor: "pointer",
-                  help: thread.waitingReason ?? displaySubtitle(thread.subtitle, app.services.I18n) ?? thread.title,
+                  help: displaySubtitle(thread.waitingReason ?? thread.subtitle, app.services.I18n),
                   onPress: view.Handler(() => app.openThreadInPanel(thread)),
                 },
                 [

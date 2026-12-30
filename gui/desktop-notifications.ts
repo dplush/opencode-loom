@@ -1,7 +1,8 @@
 import { normalizeNotificationSetting, shouldNotifyThreadTransition, shouldSuppressDesktopNotification } from "./notifications";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ProjectNotificationSetting, ThreadRecord, ThreadStatus } from "./types";
-import { t, displaySubtitle } from "./i18n.ts";
+import { t } from "./i18n.ts";
+import { displaySubtitle } from "./stored-text.ts";
 
 export interface DesktopNotificationDeps {
   state: GuiMutableState;
@@ -79,7 +80,7 @@ export function createDesktopNotifier(deps: DesktopNotificationDeps) {
       id: `thread-${thread.id}-${thread.status}-${thread.updatedAt}`,
       title: becameWaiting ? `${projectName}: ${thread.title}` : t(I18n, "notif.threadCompleted", { title: thread.title }),
       body: becameWaiting
-        ? thread.waitingReason ?? displaySubtitle(thread.subtitle, I18n) ?? t(I18n, "notif.waitingFallback")
+        ? displaySubtitle(thread.waitingReason ?? thread.subtitle, I18n) || t(I18n, "notif.waitingFallback")
         : displaySubtitle(thread.subtitle, I18n) || t(I18n, "notif.finishedFallback"),
       sessionId: coordinatorSessionID,
       variant: "default",

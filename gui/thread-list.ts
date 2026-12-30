@@ -1,6 +1,7 @@
 import ui from "@opencode/ui";
 import { GROUP_ORDER, groupSpecs, LABEL_FIELD, LABEL_MUTED } from "./constants";
-import { t, localeId, addLocalized, displaySubtitle } from "./i18n";
+import { t, localeId, addLocalized } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUntilLabel, getPrStatusColor, renderEmptyState, statusIcon } from "./format";
 import { formatModelRef, isModelTier } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
@@ -142,7 +143,7 @@ function renderThreadRow(
       ? formatSnoozedUntilLabel(thread.snoozedUntil, I18n)
       : thread.status === "queued"
         ? formatQueuedLabel(thread, snap.threads, I18n)
-        : thread.waitingReason ?? displaySubtitle(thread.subtitle, I18n);
+        : displaySubtitle(thread.waitingReason ?? thread.subtitle, I18n);
   const trimmedSubtitle = subtitleText.trim();
   const collisions = thread.collisions ?? [];
   const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
@@ -470,6 +471,7 @@ export function renderThreadsList(
       t.subtitle.toLowerCase().includes(query) ||
       (t.goal ?? "").toLowerCase().includes(query) ||
       (t.waitingReason ?? "").toLowerCase().includes(query) ||
+      displaySubtitle(t.waitingReason ?? t.subtitle, I18n).toLowerCase().includes(query) ||
       (t.branch ?? "").toLowerCase().includes(query) ||
       prStr.includes(query)
     );

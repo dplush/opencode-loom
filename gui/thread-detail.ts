@@ -21,7 +21,8 @@ import {
   todosSignature,
 } from "./memo-keys";
 import { formatModelRef } from "./parsers-common";
-import { t, localeId, displaySubtitle } from "./i18n";
+import { t, localeId } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { threadActionBusyKey } from "./thread-action-state";
 import type {
@@ -103,8 +104,7 @@ export function renderThreadDetail(
   const hasReplyText = replyEditor.Text().trim().length > 0;
   const activeLabel =
     timeline.activeToolLabel ||
-    timeline.activeStep?.label ||
-    displaySubtitle(thread.subtitle, I18n) ||
+    displaySubtitle(timeline.activeStep?.label || thread.subtitle, I18n) ||
     t(I18n, "detail.working");
   const elapsedSince =
     timeline.streamingStartedAt ??

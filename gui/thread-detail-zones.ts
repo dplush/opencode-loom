@@ -4,6 +4,7 @@ import { renderChecklistCard, renderCollisionsBanner, renderFormCard, renderPerm
 import { formatCountdown, formatElapsedTime, formatRelativeTime, formatSnoozedUntilLabel } from "./format";
 import { t } from "./i18n";
 import type { PendingFormInfo, PendingPermission, ProjectSnapshot, ProjectsApp, ThreadRecord, ThreadTimelineState, ThreadViewActions } from "./types";
+import { displaySubtitle } from "./stored-text";
 
 export interface DetailZonesContext {
   unsnoozeBusy: boolean;
@@ -52,7 +53,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
           },
           [
             ui.icon("circle-exclamation", { size: 12, tone: "warning" }),
-            ui.text(thread.waitingReason, {
+            ui.text(displaySubtitle(thread.waitingReason, I18n), {
               size: 11,
               color: "text-strong",
               wrap: true,

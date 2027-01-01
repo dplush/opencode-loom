@@ -76,9 +76,10 @@ interface Pattern {
   readonly names: readonly string[];
 }
 
-// shortPath() yields at most `parent/file`; requiring a slash or an extension
-// keeps agent sentences such as "Leyendo el issue" untouched.
-const PATH = "((?:[^/]*/[^/\\s]+)|[^/\\s]+\\.\\w+)";
+// Only space-free paths with a slash or an extension: agent sentences such as
+// "Leyendo el archivo src/x.ts" stay untouched, at the price of leaving a path
+// with a space in it Spanish.
+const PATH = "((?:[^/\\s]*/[^/\\s]+)|[^/\\s]+\\.\\w+)";
 
 const PATTERNS: readonly Pattern[] = [
   { expression: /^Esperando (\d+) tarea\(s\) en segundo plano$/, key: "stored.backgroundTasks", names: ["count"] },

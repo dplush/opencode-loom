@@ -103,7 +103,7 @@ test("stored text with variables keeps the variable part", () => {
     ["Recordatorio: llamar a Ana", "Reminder: llamar a Ana"],
     ['Recordatorio: revisar hilo "Login"', 'Reminder: check thread "Login"'],
     ["Leyendo src/index.ts", "Reading src/index.ts"],
-    ["Editando Claude Folder/notes.md", "Editing Claude Folder/notes.md"],
+    ["Editando docs/notes.md", "Editing docs/notes.md"],
     ['Buscando "foo bar"', 'Searching "foo bar"'],
     ["Buscando en web: node test", "Searching the web: node test"],
     ["Ejecutando pnpm test", "Running pnpm test"],
@@ -140,10 +140,13 @@ test("agent-written text is left as it is", () => {
   for (const text of [
     "Running test suite",
     "Leyendo el issue",
+    "Leyendo el archivo src/x.ts",
+    "Editando la función en src/x.ts",
     "Editando el README.md",
     "Iniciando tarea de migración",
     "Interrumpido por el usuario",
     "Pospuesto hasta mañana",
+    "Editando Claude Folder/notes.md",
     "",
   ]) {
     assert.equal(displaySubtitle(text, en), text);
